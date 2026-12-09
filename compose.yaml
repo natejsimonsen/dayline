@@ -3,7 +3,11 @@ services:
   dayline:
     container_name: dayline
     image: dayline:local
-    build: .
+    build:
+      context: .
+      args:
+        VERSION: ${VERSION:-dev}
+    extra_hosts: ["host.docker.internal:host-gateway"]
     restart: unless-stopped
     ports:
       - "8090:8090" # full control, for your own network
@@ -12,6 +16,7 @@ services:
     environment:
       REFRESH_EVERY: 30m
       FRONT_DOOR_ADDR: ":8092"
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-} # from .deploy.env; empty sends no traces
       OLLAMA_URL: ${OLLAMA_URL:-} # from .deploy.env; empty turns AI off
     labels:
       # Built here rather than pulled, so there is nothing for Watchtower to update.

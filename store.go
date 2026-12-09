@@ -1,11 +1,16 @@
 package main
 
 import (
+	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"strings"
 	"time"
 
+	"github.com/XSAM/otelsql"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	_ "modernc.org/sqlite"
 )
 
@@ -81,7 +86,21 @@ type Item struct {
 type Store struct{ db *sql.DB }
 
 func OpenStore(path string) (*Store, error) {
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)")
+	dsn := "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"
+	// Adds each query to the trace of the request that made it.
+	db, err := otelsql.Open("sqlite", dsn, otelsql.WithAttributes(attribute.String("db.system.name", "sqlite")),
+		otelsql.WithSpanNameFormatter(func(_ context.Context, method otelsql.Method, query string) string {
+			if words := strings.Fields(query); len(words) > 0 {
+				return "db " + strings.ToLower(words[0])
+			}
+			return "db " + string(method)
+		}),
+		otelsql.WithSpanOptions(otelsql.SpanOptions{
+			OmitConnResetSession: true, OmitRows: true, OmitConnectorConnect: true, DisableErrSkip: true,
+			SpanFilter: func(ctx context.Context, _ otelsql.Method, _ string, _ []driver.NamedValue) bool {
+				return trace.SpanFromContext(ctx).IsRecording()
+			},
+		}))
 	if err != nil {
 		return nil, err
 	}
@@ -99,8 +118,8 @@ func (s *Store) Close() error { return s.db.Close() }
 
 // ---- feeds
 
-func (s *Store) Feeds() ([]Feed, error) {
-	rows, err := s.db.Query(`
+func (s *Store) Feeds(ctx context.Context) ([]Feed, error) {
+	rows, err := s.db.QueryContext(ctx, `
 		SELECT f.id, f.url, f.title, f.site_url, f.error, f.etag, f.last_modified,
 		       (SELECT COUNT(*) FROM items WHERE feed_id = f.id AND read = 0)
 		FROM feeds f ORDER BY f.title COLLATE NOCASE`)
@@ -119,72 +138,72 @@ func (s *Store) Feeds() ([]Feed, error) {
 	return feeds, rows.Err()
 }
 
-func (s *Store) Feed(id int64) (f Feed, err error) {
-	err = s.db.QueryRow(`SELECT id, url, title, site_url FROM feeds WHERE id = ?`, id).
+func (s *Store) Feed(ctx context.Context, id int64) (f Feed, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT id, url, title, site_url FROM feeds WHERE id = ?`, id).
 		Scan(&f.ID, &f.URL, &f.Title, &f.SiteURL)
 	return f, err
 }
 
-func (s *Store) Writer(feedID int64) (w Writer, err error) {
-	err = s.db.QueryRow(`SELECT bio, source FROM writers WHERE feed_id = ?`, feedID).Scan(&w.Bio, &w.Source)
+func (s *Store) Writer(ctx context.Context, feedID int64) (w Writer, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT bio, source FROM writers WHERE feed_id = ?`, feedID).Scan(&w.Bio, &w.Source)
 	return w, err
 }
 
-func (s *Store) SetWriter(feedID int64, w Writer) error {
-	_, err := s.db.Exec(`INSERT OR REPLACE INTO writers (feed_id, bio, source) VALUES (?, ?, ?)`, feedID, w.Bio, w.Source)
+func (s *Store) SetWriter(ctx context.Context, feedID int64, w Writer) error {
+	_, err := s.db.ExecContext(ctx, `INSERT OR REPLACE INTO writers (feed_id, bio, source) VALUES (?, ?, ?)`, feedID, w.Bio, w.Source)
 	return err
 }
 
-func (s *Store) AICheck(itemID int64) (c AICheck, err error) {
+func (s *Store) AICheck(ctx context.Context, itemID int64) (c AICheck, err error) {
 	var reasons string
-	err = s.db.QueryRow(`SELECT score, reasons, words FROM ai_checks WHERE item_id = ?`, itemID).Scan(&c.Score, &reasons, &c.Words)
+	err = s.db.QueryRowContext(ctx, `SELECT score, reasons, words FROM ai_checks WHERE item_id = ?`, itemID).Scan(&c.Score, &reasons, &c.Words)
 	if err != nil {
 		return c, err
 	}
 	return c, json.Unmarshal([]byte(reasons), &c.Reasons)
 }
 
-func (s *Store) SetAICheck(itemID int64, c AICheck) error {
+func (s *Store) SetAICheck(ctx context.Context, itemID int64, c AICheck) error {
 	reasons, err := json.Marshal(c.Reasons)
 	if err != nil {
 		return err
 	}
-	_, err = s.db.Exec(`INSERT OR REPLACE INTO ai_checks (item_id, score, reasons, words) VALUES (?, ?, ?, ?)`, itemID, c.Score, string(reasons), c.Words)
+	_, err = s.db.ExecContext(ctx, `INSERT OR REPLACE INTO ai_checks (item_id, score, reasons, words) VALUES (?, ?, ?, ?)`, itemID, c.Score, string(reasons), c.Words)
 	return err
 }
 
 // AddFeed returns the feed's id and whether it is new.
-func (s *Store) AddFeed(url, title, siteURL string) (id int64, added bool, err error) {
-	res, err := s.db.Exec(`INSERT INTO feeds (url, title, site_url) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`, url, title, siteURL)
+func (s *Store) AddFeed(ctx context.Context, url, title, siteURL string) (id int64, added bool, err error) {
+	res, err := s.db.ExecContext(ctx, `INSERT INTO feeds (url, title, site_url) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`, url, title, siteURL)
 	if err != nil {
 		return 0, false, err
 	}
 	n, _ := res.RowsAffected()
-	err = s.db.QueryRow(`SELECT id FROM feeds WHERE url = ?`, url).Scan(&id)
+	err = s.db.QueryRowContext(ctx, `SELECT id FROM feeds WHERE url = ?`, url).Scan(&id)
 	return id, n > 0, err
 }
 
-func (s *Store) RenameFeed(id int64, title string) error {
-	_, err := s.db.Exec(`UPDATE feeds SET title = ? WHERE id = ?`, title, id)
+func (s *Store) RenameFeed(ctx context.Context, id int64, title string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE feeds SET title = ? WHERE id = ?`, title, id)
 	return err
 }
 
-func (s *Store) DeleteFeed(id int64) error {
-	_, err := s.db.Exec(`DELETE FROM feeds WHERE id = ?`, id)
+func (s *Store) DeleteFeed(ctx context.Context, id int64) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM feeds WHERE id = ?`, id)
 	return err
 }
 
 // FeedFetched records a successful fetch. It never replaces a title you chose.
-func (s *Store) FeedFetched(id int64, title, siteURL, etag, lastModified string) error {
-	_, err := s.db.Exec(`
+func (s *Store) FeedFetched(ctx context.Context, id int64, title, siteURL, etag, lastModified string) error {
+	_, err := s.db.ExecContext(ctx, `
 		UPDATE feeds SET error = '', etag = ?, last_modified = ?, site_url = ?,
 		       title = CASE WHEN title = '' THEN ? ELSE title END
 		WHERE id = ?`, etag, lastModified, siteURL, title, id)
 	return err
 }
 
-func (s *Store) FeedError(id int64, msg string) error {
-	_, err := s.db.Exec(`UPDATE feeds SET error = ? WHERE id = ?`, msg, id)
+func (s *Store) FeedError(ctx context.Context, id int64, msg string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE feeds SET error = ? WHERE id = ?`, msg, id)
 	return err
 }
 
@@ -193,15 +212,15 @@ func (s *Store) FeedError(id int64, msg string) error {
 // SaveItems stores a feed's items and returns how many are new. Known items get
 // their text updated but keep their date, read and saved state. New items
 // published before readBefore arrive already read.
-func (s *Store) SaveItems(feedID int64, items []Item, readBefore time.Time) (int, error) {
-	tx, err := s.db.Begin()
+func (s *Store) SaveItems(ctx context.Context, feedID int64, items []Item, readBefore time.Time) (int, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
-	added := 0
+	added, quiet := 0, untraced(ctx)
 	for _, it := range items {
-		res, err := tx.Exec(`
+		res, err := tx.ExecContext(quiet, `
 			INSERT INTO items (feed_id, guid, url, title, author, content, audio_url, published, read)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
 			feedID, it.GUID, it.URL, it.Title, it.Author, it.Content, it.AudioURL, it.Published, it.Published < readBefore.Unix())
@@ -212,7 +231,7 @@ func (s *Store) SaveItems(feedID int64, items []Item, readBefore time.Time) (int
 			added++
 			continue
 		}
-		if _, err := tx.Exec(`
+		if _, err := tx.ExecContext(quiet, `
 			UPDATE items SET url = ?, title = ?, author = ?, content = ?, audio_url = ?
 			WHERE feed_id = ? AND guid = ?`,
 			it.URL, it.Title, it.Author, it.Content, it.AudioURL, feedID, it.GUID); err != nil {
@@ -234,7 +253,7 @@ type ItemQuery struct {
 
 var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
-func (s *Store) Items(q ItemQuery) ([]Item, error) {
+func (s *Store) Items(ctx context.Context, q ItemQuery) ([]Item, error) {
 	where, args := []string{"1"}, []any{}
 	switch q.View {
 	case "unread":
@@ -257,7 +276,7 @@ func (s *Store) Items(q ItemQuery) ([]Item, error) {
 		where = append(where, "(i.published, i.id) < (?, ?)")
 		args = append(args, q.BeforeTime, q.BeforeID)
 	}
-	rows, err := s.db.Query(`
+	rows, err := s.db.QueryContext(ctx, `
 		SELECT i.id, i.feed_id, f.title, i.url, i.title, i.published, i.read, i.saved
 		FROM items i JOIN feeds f ON f.id = i.feed_id
 		WHERE `+strings.Join(where, " AND ")+`
@@ -277,8 +296,8 @@ func (s *Store) Items(q ItemQuery) ([]Item, error) {
 	return items, rows.Err()
 }
 
-func (s *Store) Item(id int64) (it Item, err error) {
-	err = s.db.QueryRow(`
+func (s *Store) Item(ctx context.Context, id int64) (it Item, err error) {
+	err = s.db.QueryRowContext(ctx, `
 		SELECT i.id, i.feed_id, f.title, i.url, i.title, i.author, i.content, i.full_content,
 		       i.audio_url, i.published, i.read, i.saved
 		FROM items i JOIN feeds f ON f.id = i.feed_id WHERE i.id = ?`, id).
@@ -287,9 +306,42 @@ func (s *Store) Item(id int64) (it Item, err error) {
 	return it, err
 }
 
-func (s *Store) SetFull(id int64, html string) error {
-	_, err := s.db.Exec(`UPDATE items SET full_content = ? WHERE id = ?`, html, id)
+func (s *Store) SetFull(ctx context.Context, id int64, html string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE items SET full_content = ? WHERE id = ?`, html, id)
 	return err
+}
+
+// FeedHealth is a feed with what metrics need to know about it.
+type FeedHealth struct {
+	ID               int64
+	Title, Error     string
+	Articles, Unread int
+	Newest           int64 // unix seconds
+}
+
+func (s *Store) FeedHealth(ctx context.Context) ([]FeedHealth, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT f.id, f.title, f.error, COUNT(i.id), COALESCE(SUM(i.read = 0), 0), COALESCE(MAX(i.published), 0)
+		FROM feeds f LEFT JOIN items i ON i.feed_id = f.id GROUP BY f.id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []FeedHealth
+	for rows.Next() {
+		var f FeedHealth
+		if err := rows.Scan(&f.ID, &f.Title, &f.Error, &f.Articles, &f.Unread, &f.Newest); err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
+// Bytes is the size of the database.
+func (s *Store) Bytes(ctx context.Context) (n int64, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()`).Scan(&n)
+	return n, err
 }
 
 type Stats struct {
@@ -298,8 +350,8 @@ type Stats struct {
 	Favorites int `json:"favorites"`
 }
 
-func (s *Store) Stats() (st Stats, err error) {
-	err = s.db.QueryRow(`SELECT
+func (s *Store) Stats(ctx context.Context) (st Stats, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT
 		(SELECT COUNT(*) FROM feeds),
 		(SELECT COUNT(*) FROM items WHERE read = 0),
 		(SELECT COUNT(*) FROM items WHERE saved = 1)`).Scan(&st.Feeds, &st.Unread, &st.Favorites)
@@ -307,12 +359,12 @@ func (s *Store) Stats() (st Stats, err error) {
 }
 
 // SetState changes read and/or saved on items. A nil field is left alone.
-func (s *Store) SetState(ids []int64, read, saved *bool) error {
+func (s *Store) SetState(ctx context.Context, ids []int64, read, saved *bool) error {
 	list, err := json.Marshal(ids)
 	if err != nil {
 		return err
 	}
-	_, err = s.db.Exec(`
+	_, err = s.db.ExecContext(ctx, `
 		UPDATE items SET read = COALESCE(?, read), saved = COALESCE(?, saved)
 		WHERE id IN (SELECT value FROM json_each(?))`, read, saved, string(list))
 	return err
@@ -321,8 +373,8 @@ func (s *Store) SetState(ids []int64, read, saved *bool) error {
 // MarkAllRead marks matching unread items up to a given id as read, and returns
 // their ids so the action can be undone. The id limit protects articles that
 // arrived after the list on screen was loaded.
-func (s *Store) MarkAllRead(feedID, upToID, since int64) ([]int64, error) {
-	rows, err := s.db.Query(`
+func (s *Store) MarkAllRead(ctx context.Context, feedID, upToID, since int64) ([]int64, error) {
+	rows, err := s.db.QueryContext(ctx, `
 		UPDATE items SET read = 1
 		WHERE read = 0 AND id <= ? AND published >= ? AND (? = 0 OR feed_id = ?) RETURNING id`, upToID, since, feedID, feedID)
 	if err != nil {
@@ -341,7 +393,7 @@ func (s *Store) MarkAllRead(feedID, upToID, since int64) ([]int64, error) {
 }
 
 // NewestID is the highest item id so far; the list hands it back to MarkAllRead.
-func (s *Store) NewestID() (id int64, err error) {
-	err = s.db.QueryRow(`SELECT COALESCE(MAX(id), 0) FROM items`).Scan(&id)
+func (s *Store) NewestID(ctx context.Context) (id int64, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM items`).Scan(&id)
 	return id, err
 }

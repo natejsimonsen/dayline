@@ -10,7 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"log"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -29,10 +29,10 @@ func Routes(store *Store, feeds *Feeds, ai *AI) http.Handler {
 
 	api := func(pattern string, fn apiFunc) { mux.HandleFunc(pattern, serveJSON(fn)) }
 
-	api("GET /api/feeds", func(r *http.Request) (any, error) { return store.Feeds() })
+	api("GET /api/feeds", func(r *http.Request) (any, error) { return store.Feeds(r.Context()) })
 
 	// For dashboards such as Homepage.
-	api("GET /api/stats", func(r *http.Request) (any, error) { return store.Stats() })
+	api("GET /api/stats", func(r *http.Request) (any, error) { return store.Stats(r.Context()) })
 
 	// Body: links or OPML, as plain text.
 	api("POST /api/feeds", func(r *http.Request) (any, error) {
@@ -55,17 +55,17 @@ func Routes(store *Store, feeds *Feeds, ai *AI) http.Handler {
 		if in.Title = strings.TrimSpace(in.Title); in.Title == "" {
 			return nil, userError{errors.New("a feed needs a name")}
 		}
-		return nil, store.RenameFeed(pathID(r), in.Title)
+		return nil, store.RenameFeed(r.Context(), pathID(r), in.Title)
 	})
 
-	api("DELETE /api/feeds/{id}", func(r *http.Request) (any, error) { return nil, store.DeleteFeed(pathID(r)) })
+	api("DELETE /api/feeds/{id}", func(r *http.Request) (any, error) { return nil, store.DeleteFeed(r.Context(), pathID(r)) })
 
 	api("GET /api/items", func(r *http.Request) (any, error) { return listItems(store, r, r.URL.Query().Get("view")) })
 
-	api("GET /api/items/{id}", func(r *http.Request) (any, error) { return store.Item(pathID(r)) })
+	api("GET /api/items/{id}", func(r *http.Request) (any, error) { return store.Item(r.Context(), pathID(r)) })
 
 	api("POST /api/items/{id}/full", func(r *http.Request) (any, error) {
-		it, err := store.Item(pathID(r))
+		it, err := store.Item(r.Context(), pathID(r))
 		if err != nil {
 			return nil, err
 		}
@@ -77,7 +77,7 @@ func Routes(store *Store, feeds *Feeds, ai *AI) http.Handler {
 	})
 
 	api("POST /api/items/{id}/writer", func(r *http.Request) (any, error) {
-		it, err := store.Item(pathID(r))
+		it, err := store.Item(r.Context(), pathID(r))
 		if err != nil {
 			return nil, err
 		}
@@ -89,7 +89,7 @@ func Routes(store *Store, feeds *Feeds, ai *AI) http.Handler {
 	})
 
 	api("POST /api/items/{id}/ai-check", func(r *http.Request) (any, error) {
-		it, err := store.Item(pathID(r))
+		it, err := store.Item(r.Context(), pathID(r))
 		if err != nil {
 			return nil, err
 		}
@@ -108,7 +108,16 @@ func Routes(store *Store, feeds *Feeds, ai *AI) http.Handler {
 		if err := decode(r, &in); err != nil {
 			return nil, err
 		}
-		return nil, store.SetState(in.IDs, in.Read, in.Saved)
+		if err := store.SetState(r.Context(), in.IDs, in.Read, in.Saved); err != nil {
+			return nil, err
+		}
+		if in.Read != nil && *in.Read {
+			articlesRead.Add(float64(len(in.IDs)))
+		}
+		if in.Saved != nil && *in.Saved {
+			articlesLiked.Add(float64(len(in.IDs)))
+		}
+		return nil, nil
 	})
 
 	api("POST /api/read-all", func(r *http.Request) (any, error) {
@@ -116,7 +125,7 @@ func Routes(store *Store, feeds *Feeds, ai *AI) http.Handler {
 		if err := decode(r, &in); err != nil {
 			return nil, err
 		}
-		ids, err := store.MarkAllRead(in.Feed, in.UpToID, in.Since)
+		ids, err := store.MarkAllRead(r.Context(), in.Feed, in.UpToID, in.Since)
 		return map[string]any{"ids": ids}, err
 	})
 
@@ -125,7 +134,7 @@ func Routes(store *Store, feeds *Feeds, ai *AI) http.Handler {
 	})
 
 	mux.HandleFunc("GET /feeds.opml", func(w http.ResponseWriter, r *http.Request) {
-		list, err := store.Feeds()
+		list, err := store.Feeds(r.Context())
 		if err != nil {
 			http.Error(w, "Something broke on the server", http.StatusInternalServerError)
 			return
@@ -137,11 +146,13 @@ func Routes(store *Store, feeds *Feeds, ai *AI) http.Handler {
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") })
 
+	api("POST /api/browser-error", browserError)
+	mux.Handle("GET /metrics", metricsHandler(store))
 	serveWeb(mux)
 
 	// There is no login, so refuse writes that other websites try to make
 	// through your browser.
-	return secure(http.NewCrossOriginProtection().Handler(mux))
+	return observe("owner", secure(http.NewCrossOriginProtection().Handler(mux)))
 }
 
 type apiFunc func(r *http.Request) (any, error)
@@ -159,7 +170,7 @@ func serveJSON(fn apiFunc) http.HandlerFunc {
 		case errors.Is(err, sql.ErrNoRows):
 			status, out = http.StatusNotFound, map[string]string{"error": "That no longer exists"}
 		case err != nil:
-			log.Printf("%s %s: %v", r.Method, r.URL.Path, err)
+			slog.ErrorContext(r.Context(), "request failed", "route", r.Pattern, "error", err)
 			status, out = http.StatusInternalServerError, map[string]string{"error": "Something broke on the server"}
 		case out == nil:
 			out = map[string]bool{"ok": true}
@@ -180,11 +191,11 @@ type itemPage struct {
 func listItems(store *Store, r *http.Request, view string) (itemPage, error) {
 	q := r.URL.Query()
 	num := func(key string) int64 { n, _ := strconv.ParseInt(q.Get(key), 10, 64); return n }
-	newest, err := store.NewestID()
+	newest, err := store.NewestID(r.Context())
 	if err != nil {
 		return itemPage{}, err
 	}
-	items, err := store.Items(ItemQuery{
+	items, err := store.Items(r.Context(), ItemQuery{
 		View: view, FeedID: num("feed"), Search: q.Get("q"), Since: num("since"),
 		BeforeTime: num("beforeTime"), BeforeID: num("beforeId"), Limit: pageSize,
 	})

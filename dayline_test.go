@@ -47,27 +47,27 @@ func TestAddDiscoversSanitizesAndKeepsReadState(t *testing.T) {
 	if err != nil || len(res) != 1 || res[0].Error != "" || res[0].Title != "Blog & Co" || !res[0].New {
 		t.Fatalf("add: %+v %v", res, err)
 	}
-	unread, err := store.Items(ItemQuery{View: "unread", Limit: 10})
+	unread, err := store.Items(t.Context(), ItemQuery{View: "unread", Limit: 10})
 	if err != nil || len(unread) != 1 || unread[0].Title != "New post" {
 		t.Fatalf("only the recent post should be unread: %+v %v", unread, err)
 	}
-	it, err := store.Item(unread[0].ID)
+	it, err := store.Item(t.Context(), unread[0].ID)
 	if err != nil || !strings.Contains(it.Content, "Hi") || strings.Contains(it.Content, "alert") {
 		t.Fatalf("content not sanitized: %q %v", it.Content, err)
 	}
-	all, _ := store.Items(ItemQuery{Limit: 10})
+	all, _ := store.Items(t.Context(), ItemQuery{Limit: 10})
 	if len(all) != 2 || all[1].URL != "" {
 		t.Fatalf("javascript: link should be dropped: %+v", all)
 	}
 
-	ids, err := store.MarkAllRead(0, 999, 0)
+	ids, err := store.MarkAllRead(t.Context(), 0, 999, 0)
 	if err != nil || len(ids) != 1 {
 		t.Fatalf("mark all: %v %v", ids, err)
 	}
 	if n := feeds.RefreshAll(t.Context()); n != 0 {
 		t.Fatalf("refresh re-added %d items", n)
 	}
-	if unread, _ = store.Items(ItemQuery{View: "unread", Limit: 10}); len(unread) != 0 {
+	if unread, _ = store.Items(t.Context(), ItemQuery{View: "unread", Limit: 10}); len(unread) != 0 {
 		t.Fatal("refresh made read items unread")
 	}
 }
@@ -94,13 +94,13 @@ func TestOPMLRoundTrip(t *testing.T) {
 
 func TestPagingAndState(t *testing.T) {
 	store, _ := setup(t)
-	id, _, _ := store.AddFeed("https://example.com/f", "F", "")
+	id, _, _ := store.AddFeed(t.Context(), "https://example.com/f", "F", "")
 	now := time.Now().Unix()
-	store.SaveItems(id, []Item{{GUID: "a", Title: "100% a", Published: now}, {GUID: "b", Title: "b", Published: now}, {GUID: "c", Title: "c", Published: now - 5}}, time.Time{})
+	store.SaveItems(t.Context(), id, []Item{{GUID: "a", Title: "100% a", Published: now}, {GUID: "b", Title: "b", Published: now}, {GUID: "c", Title: "c", Published: now - 5}}, time.Time{})
 	var titles string
 	var q = ItemQuery{Limit: 1}
 	for range 3 {
-		page, err := store.Items(q)
+		page, err := store.Items(t.Context(), q)
 		if err != nil || len(page) != 1 {
 			t.Fatal(page, err)
 		}
@@ -110,19 +110,19 @@ func TestPagingAndState(t *testing.T) {
 	if titles != "b,100% a,c," {
 		t.Fatal(titles)
 	}
-	if found, _ := store.Items(ItemQuery{Search: "0%", Limit: 9}); len(found) != 1 {
+	if found, _ := store.Items(t.Context(), ItemQuery{Search: "0%", Limit: 9}); len(found) != 1 {
 		t.Fatal("search should match % literally", found)
 	}
-	if recent, _ := store.Items(ItemQuery{Since: now - 1, Limit: 9}); len(recent) != 2 {
+	if recent, _ := store.Items(t.Context(), ItemQuery{Since: now - 1, Limit: 9}); len(recent) != 2 {
 		t.Fatal("since should leave out older items", recent)
 	}
 	yes := true
-	store.SetState([]int64{1}, nil, &yes)
-	if it, _ := store.Item(1); !it.Saved || it.Read {
+	store.SetState(t.Context(), []int64{1}, nil, &yes)
+	if it, _ := store.Item(t.Context(), 1); !it.Saved || it.Read {
 		t.Fatalf("%+v", it)
 	}
-	store.DeleteFeed(id)
-	if left, _ := store.Items(ItemQuery{Limit: 9}); len(left) != 0 {
+	store.DeleteFeed(t.Context(), id)
+	if left, _ := store.Items(t.Context(), ItemQuery{Limit: 9}); len(left) != 0 {
 		t.Fatal("items should go with their feed")
 	}
 }
@@ -178,20 +178,20 @@ func TestAI(t *testing.T) {
 	t.Cleanup(ollama.Close)
 	ai := NewAI(store, feeds, ollama.URL, "m")
 	blog := site(t).URL
-	id, _, _ := store.AddFeed(blog+"/posts.xml", "Blog", blog)
+	id, _, _ := store.AddFeed(t.Context(), blog+"/posts.xml", "Blog", blog)
 	now := time.Now().Unix()
-	store.SaveItems(id, []Item{
+	store.SaveItems(t.Context(), id, []Item{
 		{GUID: "long", Content: strings.Repeat("word ", 200), Published: now},
 		{GUID: "short", Content: "hi", Published: now},
 		{GUID: "old", Content: strings.Repeat("word ", 200), Published: 1e9},
 	}, time.Time{})
 	for itemID, want := range map[int64]int{1: 80, 2: -1, 3: 0} {
-		it, _ := store.Item(itemID)
+		it, _ := store.Item(t.Context(), itemID)
 		if c, err := ai.Check(t.Context(), it); err != nil || c.Score != want || len(c.Reasons) != 1 {
 			t.Fatalf("item %d: %+v %v", itemID, c, err)
 		}
 	}
-	it, _ := store.Item(1)
+	it, _ := store.Item(t.Context(), 1)
 	ai.Check(t.Context(), it)
 	if asked != 1 {
 		t.Fatalf("asked the model %d times, want 1 (then cached)", asked)
@@ -208,10 +208,10 @@ func TestAI(t *testing.T) {
 
 func TestStrangersCanOnlyRead(t *testing.T) {
 	store, feeds := setup(t)
-	id, _, _ := store.AddFeed("https://example.com/feed?key=SECRET", "F", "")
-	store.SaveItems(id, []Item{{GUID: "a", Title: "a", Content: "x", Published: time.Now().Unix()}}, time.Time{})
+	id, _, _ := store.AddFeed(t.Context(), "https://example.com/feed?key=SECRET", "F", "")
+	store.SaveItems(t.Context(), id, []Item{{GUID: "a", Title: "a", Content: "x", Published: time.Now().Unix()}}, time.Time{})
 	yes := true
-	store.SetState([]int64{1}, &yes, nil)
+	store.SetState(t.Context(), []int64{1}, &yes, nil)
 	door := FrontDoor(Routes(store, feeds, NewAI(store, feeds, "", "")), PublicRoutes(store))
 	do := func(method, path string, header ...string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, strings.NewReader(`{"ids":[1],"saved":true}`))
@@ -224,7 +224,7 @@ func TestStrangersCanOnlyRead(t *testing.T) {
 	}
 	for _, try := range []string{"POST /api/feeds", "PATCH /api/feeds/1", "DELETE /api/feeds/1", "POST /api/items/state",
 		"POST /api/read-all", "POST /api/refresh", "POST /api/items/1/full", "POST /api/items/1/writer", "POST /api/items/1/ai-check",
-		"GET /api/stats", "DELETE //api/feeds/1", "DELETE /api/../api/feeds/1"} {
+		"GET /api/stats", "POST /api/browser-error", "DELETE //api/feeds/1", "DELETE /api/../api/feeds/1"} {
 		method, path, _ := strings.Cut(try, " ")
 		if w := do(method, path); w.Code < 300 {
 			t.Errorf("stranger could %s: %d", try, w.Code)
@@ -233,6 +233,9 @@ func TestStrangersCanOnlyRead(t *testing.T) {
 	if w := do("GET", "/feeds.opml"); w.Code != 404 {
 		t.Error("stranger could download feed addresses")
 	}
+	if w := do("GET", "/metrics"); w.Code != 404 {
+		t.Error("stranger could read metrics")
+	}
 	for _, path := range []string{"/", "/app.js", "/sw.js", "/api/feeds", "/api/items?view=unread", "/api/items/1"} {
 		w := do("GET", path)
 		body := w.Body.String()
@@ -240,7 +243,7 @@ func TestStrangersCanOnlyRead(t *testing.T) {
 			t.Errorf("GET %s: %d %s", path, w.Code, body)
 		}
 	}
-	if feeds, _ := store.Feeds(); len(feeds) != 1 {
+	if feeds, _ := store.Feeds(t.Context()); len(feeds) != 1 {
 		t.Fatal("a stranger deleted a feed")
 	}
 	me := []string{"Tailscale-User-Login", "me@example.com"}
@@ -249,5 +252,29 @@ func TestStrangersCanOnlyRead(t *testing.T) {
 	}
 	if w := do("POST", "/api/items/state", append(me, "Tailscale-Funnel-Request", "?1")...); w.Code != 403 {
 		t.Error("a Funnel request was trusted", w.Code)
+	}
+}
+
+func TestMetrics(t *testing.T) {
+	store, feeds := setup(t)
+	store.AddFeed(t.Context(), "https://example.com/a?key=SECRET", "Same", "")
+	store.AddFeed(t.Context(), "https://example.com/b", "Same", "") // equal titles must not break collection
+	h := Routes(store, feeds, NewAI(store, feeds, "", ""))
+	get := func(path string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		return w
+	}
+	get("/api/items/12345")
+	w := get("/metrics")
+	for _, want := range []string{`dayline_feed_up{feed="Same",feed_id="2"} 1`, "dayline_database_bytes", "dayline_build_info",
+		`http_route="/api/items/{id}",http_response_status_code="404"`} {
+		body := strings.ReplaceAll(w.Body.String(), `http_request_method="GET",http_response_status_code="404",http_route="/api/items/{id}"`, `http_route="/api/items/{id}",http_response_status_code="404"`)
+		if w.Code != 200 || !strings.Contains(body, want) {
+			t.Errorf("%d, missing %s in\n%s", w.Code, want, body)
+		}
+	}
+	if strings.Contains(w.Body.String(), "SECRET") {
+		t.Error("feed address leaked")
 	}
 }

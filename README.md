@@ -16,6 +16,7 @@ file. Press `?` for the keyboard shortcuts.
 | `ADDR` | `:8090` | Address to listen on |
 | `DB_PATH` | `dayline.db` | SQLite file (`/data/dayline.db` in the container) |
 | `REFRESH_EVERY` | `30m` | How often to check feeds |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | off | Where to send traces, such as `http://localhost:4318` |
 | `OLLAMA_URL` | off | [Ollama](https://ollama.com) address, for the About panel |
 | `OLLAMA_MODEL` | `gemma4:12b` | Which model to ask |
 | `ALLOW_PRIVATE_FEEDS` | off | `1` allows feeds hosted on your own network |
@@ -59,6 +60,7 @@ There is no frontend build step: edit `web/` and restart.
 | `main.go` | Startup and configuration |
 | `store.go` | Database schema and every query |
 | `feeds.go` | Fetching, parsing, finding feeds, OPML |
+| `telemetry.go` | Metrics (`/metrics`), traces and logs |
 | `ai.go` | The About panel: who wrote it, and was it AI |
 | `api.go` | HTTP routes |
 | `public.go` | The view-only copy for people outside your tailnet |

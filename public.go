@@ -27,7 +27,7 @@ func PublicRoutes(store *Store) http.Handler {
 	serveWeb(mux)
 
 	mux.HandleFunc("GET /api/feeds", serveJSON(func(r *http.Request) (any, error) {
-		feeds, err := store.Feeds()
+		feeds, err := store.Feeds(r.Context())
 		out := []Feed{}
 		for _, f := range feeds {
 			out = append(out, Feed{ID: f.ID, Title: f.Title})
@@ -48,7 +48,7 @@ func PublicRoutes(store *Store) http.Handler {
 	}))
 
 	mux.HandleFunc("GET /api/items/{id}", serveJSON(func(r *http.Request) (any, error) {
-		it, err := store.Item(pathID(r))
+		it, err := store.Item(r.Context(), pathID(r))
 		it.Read = false
 		return it, err
 	}))
@@ -59,9 +59,9 @@ func PublicRoutes(store *Store) http.Handler {
 		w.Write([]byte(`{"error":"This is a view-only copy"}`))
 	})
 
-	return secure(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return observe("public", secure(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Dayline-Public", "1")   // tells web/app.js to hide the controls
 		w.Header().Set("X-Robots-Tag", "noindex") // these are other people's articles
 		mux.ServeHTTP(w, r)
-	}))
+	})))
 }

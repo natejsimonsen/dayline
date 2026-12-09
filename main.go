@@ -4,6 +4,7 @@
 //	store.go  SQLite: every query lives here
 //	feeds.go  fetching, parsing and discovering feeds
 //	public.go the view-only copy for people outside your tailnet
+//	telemetry.go metrics, traces and logs
 //	ai.go     questions for a local AI model
 //	api.go    HTTP routes
 //	web/      the interface (plain HTML, CSS and JS, embedded in the binary)
@@ -14,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -52,6 +54,16 @@ func main() {
 	}
 	defer store.Close()
 
+	flush, err := startTelemetry(context.Background())
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer func() {
+		wait, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		flush(wait)
+	}()
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -59,9 +71,7 @@ func main() {
 	ai := NewAI(store, feeds, os.Getenv("OLLAMA_URL"), env("OLLAMA_MODEL", "gemma4:12b"))
 	go func() {
 		for {
-			if added := feeds.RefreshAll(ctx); added > 0 {
-				log.Printf("refresh: %d new", added)
-			}
+			feeds.RefreshAll(ctx)
 			select {
 			case <-ctx.Done():
 				return
@@ -87,7 +97,7 @@ func main() {
 		defer cancel()
 		srv.Shutdown(shut)
 	}()
-	log.Printf("dayline listening on %s, refreshing every %s", addr, interval)
+	slog.Info("started", "address", addr, "refresh_every", interval.String(), "version", version)
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}

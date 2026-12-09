@@ -9,4 +9,4 @@ cd "$(dirname "$0")"
 go test ./...
 rsync -az --delete --exclude .git --exclude .deploy.env --exclude '*.db*' ./ "$HOST:dayline/"
 # shellcheck disable=SC2029
-ssh "$HOST" "cd dayline && OLLAMA_URL='${OLLAMA_URL:-}' docker compose up -d --build --wait && sudo -n tailscale ${TAILSCALE_MODE:-serve} --bg --https=${TAILSCALE_PORT:-8443} http://127.0.0.1:8092"
+ssh "$HOST" "cd dayline && VERSION='$(git rev-parse --short HEAD)' OTEL_EXPORTER_OTLP_ENDPOINT='${OTEL_EXPORTER_OTLP_ENDPOINT:-}' OLLAMA_URL='${OLLAMA_URL:-}' docker compose up -d --build --wait && sudo -n tailscale ${TAILSCALE_MODE:-serve} --bg --https=${TAILSCALE_PORT:-8443} http://127.0.0.1:8092"

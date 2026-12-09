@@ -82,9 +82,22 @@ function showOffline(is) {
   offline = is;
 }
 
+// Tells the server about bugs in this file, so they show up in its logs.
+let reported = 0;
+function reportBug(error) {
+  if (publicView || reported++ >= 5) return;
+  const detail = `${error?.stack || error}`.slice(0, 1800);
+  navigator.sendBeacon?.("/api/browser-error", detail);
+}
+addEventListener("error", (e) => reportBug(e.error ?? e.message));
+addEventListener("unhandledrejection", (e) => e.reason?.offline || reportBug(e.reason));
+
 // Runs an async action and shows its error, if any, as a toast.
 const attempt = (fn) => async (...args) => {
-  try { return await fn(...args); } catch (e) { toast(e.message); }
+  try { return await fn(...args); } catch (e) {
+    if (e instanceof TypeError || e instanceof ReferenceError) reportBug(e);
+    toast(e.message);
+  }
 };
 
 let toastTimer;

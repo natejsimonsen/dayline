@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"html"
 	"io"
-	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
@@ -23,6 +23,7 @@ import (
 	readability "codeberg.org/readeck/go-readability/v2"
 	"github.com/microcosm-cc/bluemonday"
 	"github.com/mmcdole/gofeed"
+	"go.opentelemetry.io/otel/attribute"
 	xhtml "golang.org/x/net/html"
 	"golang.org/x/net/html/charset"
 )
@@ -83,7 +84,19 @@ type page struct {
 
 var errNotModified = errors.New("not modified")
 
-func (f *Feeds) get(ctx context.Context, addr, etag, lastModified string) (*page, error) {
+func (f *Feeds) get(ctx context.Context, addr, etag, lastModified string) (_ *page, err error) {
+	host := ""
+	if u, err := url.Parse(addr); err == nil {
+		host = u.Host // not the whole address, which can contain a private key
+	}
+	ctx, done := step(ctx, "fetch", attribute.String("server.address", host))
+	defer func() {
+		if errors.Is(err, errNotModified) {
+			done(nil)
+		} else {
+			done(err)
+		}
+	}()
 	req, err := http.NewRequestWithContext(ctx, "GET", addr, nil)
 	if err != nil {
 		return nil, err
@@ -132,27 +145,48 @@ func parse(p *page) (*gofeed.Feed, error) {
 func (f *Feeds) RefreshAll(ctx context.Context) int {
 	f.refreshing.Lock()
 	defer f.refreshing.Unlock()
-	feeds, err := f.store.Feeds()
+	start := time.Now()
+	ctx, done := step(ctx, "refresh all feeds")
+	feeds, err := f.store.Feeds(ctx)
+	defer func() { done(err) }()
 	if err != nil {
-		log.Print("refresh: ", err)
+		slog.ErrorContext(ctx, "refresh", "error", err)
 		return 0
 	}
+	var failed atomic.Int64
 	var total atomic.Int64
 	forEach(feeds, func(feed Feed) {
 		n, err := f.refresh(ctx, feed)
 		if err != nil && ctx.Err() == nil {
-			log.Printf("refresh %s: %v", feed.URL, err)
-			f.store.FeedError(feed.ID, err.Error())
+			failed.Add(1)
+			slog.WarnContext(ctx, "feed failed", "feed", feed.Title, "error", err)
+			f.store.FeedError(ctx, feed.ID, err.Error())
 		}
 		total.Add(int64(n))
 	})
+	if ctx.Err() == nil {
+		refreshSeconds.Observe(time.Since(start).Seconds())
+		lastRefresh.SetToCurrentTime()
+		articlesAdded.Add(float64(total.Load()))
+		slog.InfoContext(ctx, "refreshed", "feeds", len(feeds), "new", total.Load(), "failed", failed.Load(), "ms", time.Since(start).Milliseconds())
+	}
 	return int(total.Load())
 }
 
-func (f *Feeds) refresh(ctx context.Context, feed Feed) (int, error) {
+func (f *Feeds) refresh(ctx context.Context, feed Feed) (added int, err error) {
+	ctx, done := step(ctx, "refresh feed", attribute.String("feed", feed.Title), attribute.Int64("feed.id", feed.ID))
+	start, result := time.Now(), "ok"
+	defer func() {
+		if err != nil {
+			result = "error"
+		}
+		fetchSeconds.WithLabelValues(result).Observe(time.Since(start).Seconds())
+		done(err)
+	}()
 	p, err := f.get(ctx, feed.URL, feed.ETag, feed.LastModified)
 	if errors.Is(err, errNotModified) {
-		return 0, f.store.FeedError(feed.ID, "")
+		result = "unchanged"
+		return 0, f.store.FeedError(ctx, feed.ID, "")
 	}
 	if err != nil {
 		return 0, err
@@ -161,10 +195,10 @@ func (f *Feeds) refresh(ctx context.Context, feed Feed) (int, error) {
 	if err != nil {
 		return 0, errors.New("this is no longer a readable feed")
 	}
-	return f.save(feed.ID, p, parsed)
+	return f.save(ctx, feed.ID, p, parsed)
 }
 
-func (f *Feeds) save(id int64, p *page, parsed *gofeed.Feed) (int, error) {
+func (f *Feeds) save(ctx context.Context, id int64, p *page, parsed *gofeed.Feed) (int, error) {
 	now := time.Now()
 	items := make([]Item, 0, len(parsed.Items))
 	for _, it := range parsed.Items {
@@ -172,12 +206,12 @@ func (f *Feeds) save(id int64, p *page, parsed *gofeed.Feed) (int, error) {
 			items = append(items, convert(it, now))
 		}
 	}
-	added, err := f.store.SaveItems(id, items, now.Add(-freshFor))
+	added, err := f.store.SaveItems(ctx, id, items, now.Add(-freshFor))
 	if err != nil {
 		return 0, err
 	}
 	// Recorded last, so a failed save is fetched again rather than skipped as unchanged.
-	return added, f.store.FeedFetched(id, plain(parsed.Title), webURL(parsed.Link), p.header.Get("ETag"), p.header.Get("Last-Modified"))
+	return added, f.store.FeedFetched(ctx, id, plain(parsed.Title), webURL(parsed.Link), p.header.Get("ETag"), p.header.Get("Last-Modified"))
 }
 
 func convert(in *gofeed.Item, now time.Time) Item {
@@ -250,7 +284,8 @@ func webURL(s string) string {
 }
 
 // FullText pulls the readable article out of the item's web page.
-func (f *Feeds) FullText(ctx context.Context, it Item) (string, error) {
+func (f *Feeds) FullText(ctx context.Context, it Item) (text string, err error) {
+	defer func() { fullTexts.WithLabelValues(resultOf(err)).Inc() }()
 	if it.URL == "" {
 		return "", errors.New("this article has no link")
 	}
@@ -274,7 +309,7 @@ func (f *Feeds) FullText(ctx context.Context, it Item) (string, error) {
 	if plain(clean) == "" {
 		return "", errors.New("no article text found on that page")
 	}
-	return clean, f.store.SetFull(it.ID, clean)
+	return clean, f.store.SetFull(ctx, it.ID, clean)
 }
 
 // ---- adding
@@ -316,11 +351,11 @@ func (f *Feeds) addKnown(ctx context.Context, o outline) AddResult {
 		res.Error = "not a web link"
 		return res
 	}
-	id, added, err := f.store.AddFeed(addr, o.name(), webURL(o.HTMLURL))
+	id, added, err := f.store.AddFeed(ctx, addr, o.name(), webURL(o.HTMLURL))
 	res.New = added
 	if err == nil && added {
 		if _, err := f.refresh(ctx, Feed{ID: id, URL: addr}); err != nil {
-			f.store.FeedError(id, err.Error())
+			f.store.FeedError(ctx, id, err.Error())
 		}
 	}
 	if err != nil {
@@ -341,10 +376,10 @@ func (f *Feeds) addLink(ctx context.Context, link string) AddResult {
 	} else {
 		res.Title = p.url.Host
 	}
-	id, added, err := f.store.AddFeed(p.url.String(), res.Title, webURL(parsed.Link))
+	id, added, err := f.store.AddFeed(ctx, p.url.String(), res.Title, webURL(parsed.Link))
 	res.New = added
 	if err == nil {
-		_, err = f.save(id, p, parsed)
+		_, err = f.save(ctx, id, p, parsed)
 	}
 	if err != nil {
 		res.Error = err.Error()
