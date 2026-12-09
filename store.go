@@ -34,6 +34,19 @@ CREATE TABLE IF NOT EXISTS items (
 	saved        INTEGER NOT NULL DEFAULT 0,
 	UNIQUE (feed_id, guid)
 );
+CREATE TABLE IF NOT EXISTS writers (
+	feed_id INTEGER PRIMARY KEY REFERENCES feeds(id) ON DELETE CASCADE,
+	bio     TEXT NOT NULL,
+	source  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ai_checks (
+	item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+	score   INTEGER NOT NULL,
+	reasons TEXT NOT NULL, -- JSON list
+	words   INTEGER NOT NULL
+);
+-- Earlier versions stored date-only posts at midnight UTC; see convert in feeds.go.
+UPDATE items SET published = published + 43200 WHERE published % 86400 = 0;
 CREATE INDEX IF NOT EXISTS items_by_date ON items (published DESC, id DESC);
 CREATE INDEX IF NOT EXISTS items_unread  ON items (feed_id) WHERE read = 0;
 `
@@ -104,6 +117,40 @@ func (s *Store) Feeds() ([]Feed, error) {
 		feeds = append(feeds, f)
 	}
 	return feeds, rows.Err()
+}
+
+func (s *Store) Feed(id int64) (f Feed, err error) {
+	err = s.db.QueryRow(`SELECT id, url, title, site_url FROM feeds WHERE id = ?`, id).
+		Scan(&f.ID, &f.URL, &f.Title, &f.SiteURL)
+	return f, err
+}
+
+func (s *Store) Writer(feedID int64) (w Writer, err error) {
+	err = s.db.QueryRow(`SELECT bio, source FROM writers WHERE feed_id = ?`, feedID).Scan(&w.Bio, &w.Source)
+	return w, err
+}
+
+func (s *Store) SetWriter(feedID int64, w Writer) error {
+	_, err := s.db.Exec(`INSERT OR REPLACE INTO writers (feed_id, bio, source) VALUES (?, ?, ?)`, feedID, w.Bio, w.Source)
+	return err
+}
+
+func (s *Store) AICheck(itemID int64) (c AICheck, err error) {
+	var reasons string
+	err = s.db.QueryRow(`SELECT score, reasons, words FROM ai_checks WHERE item_id = ?`, itemID).Scan(&c.Score, &reasons, &c.Words)
+	if err != nil {
+		return c, err
+	}
+	return c, json.Unmarshal([]byte(reasons), &c.Reasons)
+}
+
+func (s *Store) SetAICheck(itemID int64, c AICheck) error {
+	reasons, err := json.Marshal(c.Reasons)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`INSERT OR REPLACE INTO ai_checks (item_id, score, reasons, words) VALUES (?, ?, ?, ?)`, itemID, c.Score, string(reasons), c.Words)
+	return err
 }
 
 // AddFeed returns the feed's id and whether it is new.

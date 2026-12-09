@@ -219,6 +219,9 @@ func convert(in *gofeed.Item, now time.Time) Item {
 	} else if in.UpdatedParsed != nil {
 		date = *in.UpdatedParsed
 	}
+	if date.Unix()%86400 == 0 { // only a date was given; noon UTC is that same day nearly everywhere
+		date = date.Add(12 * time.Hour)
+	}
 	if date.After(now) { // keep misdated posts from sticking to the top
 		date = now
 	}

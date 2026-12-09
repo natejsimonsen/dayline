@@ -21,7 +21,7 @@ const pageSize = 60
 // userError is a failure worth showing to the person, as opposed to a bug.
 type userError struct{ error }
 
-func Routes(store *Store, feeds *Feeds) http.Handler {
+func Routes(store *Store, feeds *Feeds, ai *AI) http.Handler {
 	mux := http.NewServeMux()
 
 	// api registers a handler whose result is sent as JSON.
@@ -106,6 +106,30 @@ func Routes(store *Store, feeds *Feeds) http.Handler {
 			return nil, userError{err}
 		}
 		return map[string]string{"full": html}, nil
+	})
+
+	api("POST /api/items/{id}/writer", func(r *http.Request) (any, error) {
+		it, err := store.Item(pathID(r))
+		if err != nil {
+			return nil, err
+		}
+		w, err := ai.Writer(r.Context(), it)
+		if err != nil {
+			return nil, userError{err}
+		}
+		return w, nil
+	})
+
+	api("POST /api/items/{id}/ai-check", func(r *http.Request) (any, error) {
+		it, err := store.Item(pathID(r))
+		if err != nil {
+			return nil, err
+		}
+		c, err := ai.Check(r.Context(), it)
+		if err != nil {
+			return nil, userError{err}
+		}
+		return c, nil
 	})
 
 	api("POST /api/items/state", func(r *http.Request) (any, error) {

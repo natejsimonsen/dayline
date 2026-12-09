@@ -9,6 +9,7 @@ services:
     volumes: ["data:/data"]
     environment:
       REFRESH_EVERY: 30m
+      OLLAMA_URL: ${OLLAMA_URL:-} # from .deploy.env; empty turns AI off
     labels:
       # Built here rather than pulled, so there is nothing for Watchtower to update.
       com.centurylinklabs.watchtower.enable: "false"

@@ -3,6 +3,7 @@
 //	main.go   startup and configuration
 //	store.go  SQLite: every query lives here
 //	feeds.go  fetching, parsing and discovering feeds
+//	ai.go     questions for a local AI model
 //	api.go    HTTP routes
 //	web/      the interface (plain HTML, CSS and JS, embedded in the binary)
 package main
@@ -54,6 +55,7 @@ func main() {
 	defer stop()
 
 	feeds := NewFeeds(store, os.Getenv("ALLOW_PRIVATE_FEEDS") == "1")
+	ai := NewAI(store, feeds, os.Getenv("OLLAMA_URL"), env("OLLAMA_MODEL", "gemma4:12b"))
 	go func() {
 		for {
 			if added := feeds.RefreshAll(ctx); added > 0 {
@@ -67,7 +69,7 @@ func main() {
 		}
 	}()
 
-	srv := &http.Server{Addr: addr, Handler: Routes(store, feeds), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Addr: addr, Handler: Routes(store, feeds, ai), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		<-ctx.Done()
 		shut, cancel := context.WithTimeout(context.Background(), 5*time.Second)

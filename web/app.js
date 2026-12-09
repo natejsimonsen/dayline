@@ -256,6 +256,7 @@ new IntersectionObserver(([e]) => e.isIntersecting && attempt(loadMore)(), { roo
 async function openArticle(id) {
   const item = await api("GET", "/items/" + id);
   if (route().item !== id) return; // moved on while loading
+  item.content ??= ""; // left out when the feed sends none
   current = item;
   const i = items.findIndex((x) => x.id === id);
   if (i >= 0) select(i, false);
@@ -393,6 +394,43 @@ const fullText = attempt(async ({ quiet = false } = {}) => {
     if (quiet && current === item) renderArticle();
   }
 });
+
+// ---- about: who wrote this, and was it AI?
+
+function openAbout() {
+  const item = current;
+  if (!item || $("#about").open) return;
+  // Company blogs credit a person per post; show both.
+  const author = item.author && !item.author.includes("@") ? item.author : "";
+  $("#about-name").textContent = author || item.feedTitle;
+  $("#about-source").hidden = true;
+  $("#about-bio").textContent = "Looking them up";
+  $("#ai").replaceChildren(el("p", { className: "hint", textContent: "Reading the article. This can take a minute." }));
+  $("#about").showModal();
+  const open = () => current === item; // ignore answers that arrive after moving on
+
+  api("POST", `/items/${item.id}/writer`).then((w) => {
+    if (!open()) return;
+    $("#about-bio").textContent = w.bio || "Their site doesn't say much about them.";
+    $("#about-source").href = w.source;
+    $("#about-source").hidden = !w.source;
+  }, (e) => { if (open()) $("#about-bio").textContent = e.message + "."; });
+
+  api("POST", `/items/${item.id}/ai-check`).then((check) => {
+    if (open()) $("#ai").replaceChildren(...verdict(check));
+  }, (e) => { if (open()) $("#ai").replaceChildren(el("p", { className: "error", textContent: e.message + "." })); });
+}
+
+// Wording is cautious on purpose. When tested with gemma4:12b, 14 of 14 human posts
+// scored 20 or less, but so did 2 of 8 AI posts, and only 4 of those 8 passed 80.
+function verdict({ score, reasons }) {
+  const why = el("ul", {}, ...(reasons ?? []).map((r) => el("li", { textContent: r })));
+  if (score < 0) return [el("strong", { textContent: "Can't tell" }), why];
+  const words = score < 30 ? "No clear signs" : score < 80 ? "Some signs of AI" : "Probably AI";
+  const bar = el("meter", { min: 0, max: 100, value: score, ariaLabel: "Chance AI wrote this" });
+  return [el("strong", { textContent: words }), el("span", { textContent: `${score}% AI` }), bar, why,
+    el("p", { className: "hint", textContent: "A small AI model's guess. It misses a lot, so a low score doesn't prove a person wrote it." })];
+}
 
 // ---- feeds
 
@@ -639,6 +677,7 @@ $("#do-read-all").onclick = markAllRead;
 
 const toggleSaved = (item) => item && setState(item, { saved: !item.saved });
 $("#do-like").onclick = () => toggleSaved(current);
+$("#do-about").onclick = openAbout;
 $("#do-copy").onclick = () => copyLink(current);
 $("#do-theme").onclick = toggleTheme;
 $("#home").onclick = () => { if (location.hash.replace(/^#\/?/, "") === "") scrollTo({ top: 0, behavior: "smooth" }); };
@@ -666,6 +705,7 @@ addEventListener("keydown", (e) => {
     A: () => !current && markAllRead(),
     f: () => fullText(),
     c: () => copyLink(item),
+    i: openAbout,
     v: () => item?.url && window.open(item.url, "_blank", "noopener,noreferrer"),
     r: refresh,
     a: openFeeds,

@@ -17,6 +17,7 @@
   <svg hidden>
       <symbol id="i-all" viewBox="0 0 24 24"><path d="M12 3 2 8l10 5 10-5-10-5ZM2 13l10 5 10-5"/></symbol>
       <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 20.5S2.5 15 2.5 8.7A5.2 5.2 0 0 1 12 5.9a5.2 5.2 0 0 1 9.5 2.8C21.5 15 12 20.5 12 20.5Z"/></symbol>
+      <symbol id="i-about" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.5v.01"/></symbol>
       <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13.500a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.700M14 10.500a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></symbol>
       <symbol id="i-check" viewBox="0 0 24 24"><path d="m4 12.5 5.5 5.500L20 7"/></symbol>
       <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20.5 20.5-4.5-4.5"/></symbol>
@@ -43,6 +44,7 @@
       </div>
       <div id="article-tools" hidden>
         <button id="do-copy" class="icon" aria-label="Copy link" title="Copy link (c)"><svg><use href="#i-link"/></svg></button>
+        <button id="do-about" class="icon" aria-label="About" title="About the writer (i)"><svg><use href="#i-about"/></svg></button>
         <button id="do-like" class="icon" aria-label="Like" aria-pressed="false" title="Like (s)"><svg><use href="#i-heart"/></svg></button>
       </div>
     </div>
@@ -87,6 +89,14 @@
     <p class="hint" id="export"><a href="/feeds.opml" download>Download all feeds as OPML</a></p>
   </dialog>
 
+  <dialog id="about" aria-labelledby="about-name">
+    <div class="dialog-head"><h2 id="about-name"></h2><button data-close>Close</button></div>
+    <p id="about-bio"></p>
+    <p class="hint"><a id="about-source" target="_blank" rel="noopener noreferrer" hidden>From their site</a></p>
+    <h3>Written by AI?</h3>
+    <div id="ai" aria-live="polite"></div>
+  </dialog>
+
   <dialog id="help" aria-labelledby="help-title">
     <div class="dialog-head"><h2 id="help-title">Keyboard</h2><button data-close>Close</button></div>
     <dl>
@@ -99,6 +109,7 @@
       <div><dt>Toggle read</dt><dd><kbd>m</kbd></dd></div>
       <div><dt>Mark all read</dt><dd><kbd>A</kbd></dd></div>
       <div><dt>Full text</dt><dd><kbd>f</kbd></dd></div>
+      <div><dt>About the writer</dt><dd><kbd>i</kbd></dd></div>
       <div><dt>Open original</dt><dd><kbd>v</kbd></dd></div>
       <div><dt>Unread, favorites, all</dt><dd><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></dd></div>
       <div><dt>Search</dt><dd><kbd>/</kbd></dd></div>

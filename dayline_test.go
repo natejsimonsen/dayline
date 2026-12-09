@@ -18,7 +18,7 @@ func site(t *testing.T) *httptest.Server {
 	old := time.Now().AddDate(-1, 0, 0).Format(time.RFC1123Z)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/{$}", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `<html><head><link rel="alternate" type="application/rss+xml" href="posts.xml"></head></html>`)
+		fmt.Fprint(w, `<html><head><link rel="alternate" type="application/rss+xml" href="posts.xml"></head><body><p>I sell blogs.</p></body></html>`)
 	})
 	mux.HandleFunc("/posts.xml", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `<rss version="2.0"><channel><title>Blog &amp;amp; Co</title><link>https://example.com</link>
@@ -129,7 +129,7 @@ func TestPagingAndState(t *testing.T) {
 
 func TestAPI(t *testing.T) {
 	store, feeds := setup(t)
-	h := Routes(store, feeds)
+	h := Routes(store, feeds, NewAI(store, feeds, "", ""))
 	do := func(method, path, body string, header ...string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
 		for i := 0; i < len(header); i += 2 {
@@ -161,5 +161,44 @@ func TestAPI(t *testing.T) {
 	}
 	if w := do("GET", "/", ""); w.Code != 200 || !strings.Contains(w.Body.String(), "Dayline") {
 		t.Fatal(w.Code)
+	}
+}
+
+func TestAI(t *testing.T) {
+	store, feeds := setup(t)
+	asked := 0
+	ollama := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked++
+		json.NewEncoder(w).Encode(map[string]any{"message": map[string]string{
+			"content": `{"bio": "Sells blogs.", "ai_signs": ["Generic"], "human_signs": ["Funny"], "ai_likelihood": 80}`}})
+	}))
+	t.Cleanup(ollama.Close)
+	ai := NewAI(store, feeds, ollama.URL, "m")
+	blog := site(t).URL
+	id, _, _ := store.AddFeed(blog+"/posts.xml", "Blog", blog)
+	now := time.Now().Unix()
+	store.SaveItems(id, []Item{
+		{GUID: "long", Content: strings.Repeat("word ", 200), Published: now},
+		{GUID: "short", Content: "hi", Published: now},
+		{GUID: "old", Content: strings.Repeat("word ", 200), Published: 1e9},
+	}, time.Time{})
+	for itemID, want := range map[int64]int{1: 80, 2: -1, 3: 0} {
+		it, _ := store.Item(itemID)
+		if c, err := ai.Check(t.Context(), it); err != nil || c.Score != want || len(c.Reasons) != 1 {
+			t.Fatalf("item %d: %+v %v", itemID, c, err)
+		}
+	}
+	it, _ := store.Item(1)
+	ai.Check(t.Context(), it)
+	if asked != 1 {
+		t.Fatalf("asked the model %d times, want 1 (then cached)", asked)
+	}
+	for range 2 {
+		if w, err := ai.Writer(t.Context(), it); err != nil || w.Bio != "Sells blogs." || w.Source == "" {
+			t.Fatalf("%+v %v", w, err)
+		}
+	}
+	if asked != 2 {
+		t.Fatalf("writer not cached: asked %d times", asked)
 	}
 }

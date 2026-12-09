@@ -16,6 +16,8 @@ file. Press `?` for the keyboard shortcuts.
 | `ADDR` | `:8090` | Address to listen on |
 | `DB_PATH` | `dayline.db` | SQLite file (`/data/dayline.db` in the container) |
 | `REFRESH_EVERY` | `30m` | How often to check feeds |
+| `OLLAMA_URL` | off | [Ollama](https://ollama.com) address, for the About panel |
+| `OLLAMA_MODEL` | `gemma4:12b` | Which model to ask |
 | `ALLOW_PRIVATE_FEEDS` | off | `1` allows feeds hosted on your own network |
 
 ## Deploy
@@ -47,6 +49,7 @@ There is no frontend build step: edit `web/` and restart.
 | `main.go` | Startup and configuration |
 | `store.go` | Database schema and every query |
 | `feeds.go` | Fetching, parsing, finding feeds, OPML |
+| `ai.go` | The About panel: who wrote it, and was it AI |
 | `api.go` | HTTP routes |
 | `web/app.js` | The interface. The sky colors are at the top |
 | `web/app.css` | Styles. Theme colors are at the top |

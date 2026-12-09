@@ -149,7 +149,18 @@ dialog::backdrop { background: rgb(12 14 32 / .5); backdrop-filter: blur(3px); }
 #feeds { margin: 0 0 0 auto; width: min(480px, 100vw); max-width: none; height: 100dvh; max-height: none; padding-top: calc(28px + env(safe-area-inset-top)); }
 #feeds[open] { animation: slide .28s cubic-bezier(.2, .8, .2, 1); }
 @keyframes slide { from { transform: translateX(60px); opacity: 0; } }
-#help { margin: auto; border-radius: 20px; width: min(400px, calc(100vw - 32px)); }
+#help, #about { margin: auto; border-radius: 20px; width: min(400px, calc(100vw - 32px)); }
+#about-bio { line-height: 1.55; margin-bottom: 6px; }
+#about h3 { margin: 28px 0 8px; font-size: 14px; font-weight: 500; color: var(--soft); }
+#ai { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 10px 12px; }
+#ai strong { font-size: 19px; font-weight: 650; letter-spacing: -.015em; }
+#ai > :is(ul, p, meter) { flex: 0 0 100%; }
+#ai ul { padding-left: 18px; }
+#ai li { padding-block: 2px; }
+#ai meter { appearance: none; height: 5px; border: 0; border-radius: 5px; overflow: hidden; background: var(--faint); }
+#ai meter::-webkit-meter-bar { height: 5px; border: 0; background: var(--faint); }
+#ai meter::-webkit-meter-optimum-value { background: var(--sky); }
+#ai meter::-moz-meter-bar { background: var(--sky); }
 #help dl > div { display: flex; justify-content: space-between; padding-block: 5px; }
 #help dt { color: var(--soft); }
 kbd { font: 13px ui-monospace, Menlo, monospace; background: var(--raised); padding: 3px 8px; border-radius: 6px; }
