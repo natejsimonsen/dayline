@@ -167,8 +167,12 @@ async function loadMore() {
 // Searching from Unread looks through everything.
 const listParams = () => new URLSearchParams({ view: view.q && view.kind === "unread" ? "all" : view.kind, feed: view.feed, since: since(), q: view.q });
 
-const DAYS = { week: 7, month: 30, year: 365 };
-const since = () => view.range ? Math.floor(now() - DAYS[view.range] * 86400) : 0;
+const DAYS = { today: 0, week: 7, month: 30, year: 365 };
+function since() {
+  if (!view.range) return 0;
+  if (view.range === "today") return new Date().setHours(0, 0, 0, 0) / 1000; // since midnight
+  return Math.floor(now() - DAYS[view.range] * 86400);
+}
 
 function dayName(unix) {
   const d = new Date(unix * 1000);
@@ -241,7 +245,7 @@ function emptyState() {
   if (view.kind === "saved") return box("No favorites yet", "Press Like while reading an article and it stays here.");
   if (view.kind === "unread") return box("You're caught up", "New articles appear here as your feeds publish them.",
     el("a", { className: "primary", href: "#/all", textContent: "See all articles" }));
-  if (view.range) return box(`Nothing this past ${view.range}`, "Try a longer stretch.");
+  if (view.range) return box(view.range === "today" ? "Nothing yet today" : `Nothing this past ${view.range}`, "Try a longer stretch.");
   return box("No articles yet", "They'll appear after the next refresh.");
 }
 
@@ -264,12 +268,23 @@ async function openArticle(id) {
   };
   document.startViewTransition ? document.startViewTransition(show) : show();
   if (!item.read) setState(item, { read: true });
-  if (isStub(item) && !item.full && !item.audioUrl && !videoId(item)) fullText({ quiet: true });
+  if (isTeaser(item) && !item.full && !item.audioUrl && !videoId(item)) fullText({ quiet: true });
 }
 
-// Some feeds send only a link or a sentence; for those we fetch the page itself.
-function isStub(item) {
-  return new DOMParser().parseFromString(item.content, "text/html").body.textContent.trim().length < 250;
+const textOf = (html) => new DOMParser().parseFromString(html, "text/html").body.textContent.trim();
+
+// Some feeds send only a link or the opening lines; for those we fetch the page itself.
+function isTeaser(item) {
+  const text = textOf(item.content);
+  return text.length < 1200 || /((keep|continue) reading|read (more|on)|\[?…\]?|\[\.\.\.\])[\s.→»]*$/i.test(text);
+}
+
+// The page's text wins if it adds anything; a page that's paywalled may hold less.
+// A very short teaser is often just a comments link, so it stays, below the article.
+function bodyOf(item) {
+  const teaser = textOf(item.content);
+  if (textOf(item.full || "").length <= teaser.length) return item.content;
+  return item.full + (teaser.length < 60 && item.content.includes("<a ") ? item.content : "");
 }
 
 const videoId = (item) => item.url.match(/^https:\/\/www\.youtube\.com\/(?:watch\?v=|shorts\/)([\w-]{11})/)?.[1];
@@ -295,9 +310,7 @@ function renderArticle() {
 
   // The server already sanitized this HTML. Parsing it into a separate document
   // lets us fix links and images before the browser loads any of them.
-  const doc = new DOMParser().parseFromString(
-    // A stub often holds a comments link, so it stays, below the article.
-    item.full ? item.full + (isStub(item) ? item.content : "") : item.content, "text/html");
+  const doc = new DOMParser().parseFromString(bodyOf(item), "text/html");
   for (const a of doc.querySelectorAll("a[href]")) {
     a.href = absolute(a.getAttribute("href"), item.url);
     a.target = "_blank";
@@ -312,6 +325,10 @@ function renderArticle() {
     if (img.width === 1 || img.height === 1) img.remove(); // tracking pixels
   }
   $("#r-body").replaceChildren(...doc.body.childNodes);
+  // Still only a teaser after trying, so offer the site itself.
+  if (item.url && item.triedFull && isTeaser(item) && bodyOf(item) === item.content && textOf(item.content).length > 60) {
+    $("#r-body").append(el("p", {}, el("a", { href: item.url, target: "_blank", rel: "noopener noreferrer", textContent: "Read the rest on " + new URL(item.url).host })));
+  }
   showTools();
 }
 
@@ -368,9 +385,12 @@ const fullText = attempt(async ({ quiet = false } = {}) => {
   if (!quiet) toast("Loading the full article");
   try {
     item.full = (await api("POST", `/items/${item.id}/full`)).full;
-    if (current === item) renderArticle();
+    if (!quiet && current === item) renderArticle();
   } catch (e) {
     if (!quiet) throw e;
+  } finally {
+    item.triedFull = true;
+    if (quiet && current === item) renderArticle();
   }
 });
 
