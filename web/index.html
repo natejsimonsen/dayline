@@ -15,65 +15,46 @@
 </head>
 <body>
   <svg hidden>
-      <symbol id="i-unread" viewBox="0 0 24 24"><path d="M3 13h5l1.5 3h5L16 13h5M3 13l3-8.5h12L21 13v6.5H3Z"/></symbol>
-      <symbol id="i-all" viewBox="0 0 24 24"><path d="M12 3 2 8l10 5 10-5-10-5ZM2 13l10 5 10-5"/></symbol>
       <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 20.5S2.5 15 2.5 8.7A5.2 5.2 0 0 1 12 5.9a5.2 5.2 0 0 1 9.5 2.8C21.5 15 12 20.5 12 20.5Z"/></symbol>
       <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13.500a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.700M14 10.500a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></symbol>
       <symbol id="i-check" viewBox="0 0 24 24"><path d="m4 12.5 5.5 5.500L20 7"/></symbol>
-      <symbol id="i-checks" viewBox="0 0 24 24"><path d="m2 12.5 5 5L17 7M12.5 16.500l1 1L22 8.5"/></symbol>
-      <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20.5 11A8.6 8.6 0 0 0 5.5 6.300L3 9M3 3.500V9h5.500M3.5 13a8.6 8.6 0 0 0 15 4.700L21 15M21 20.500V15h-5.5"/></symbol>
       <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20.5 20.5-4.5-4.5"/></symbol>
       <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
       <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.5 14A8.7 8.7 0 1 1 10 3.5 7 7 0 0 0 20.5 14Z"/></symbol>
       <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5"/><path d="M12 1.5v2M12 20.5v2M1.5 12h2M20.5 12h2M4.6 4.6 6 6M18 18l1.4 1.4M4.6 19.4 6 18M18 6l1.4-1.4"/></symbol>
       <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 11.5 12 4l9 7.5M5.5 9.5V20h13V9.5M10 20v-5.5h4V20"/></symbol>
-      <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10"/></symbol>
   </svg>
   <div id="glow" aria-hidden="true"></div>
 
-  <aside id="side">
-    <a class="wordmark" href="#/">Dayline</a>
-    <nav aria-label="Views">
-      <a href="#/" data-view="unread"><svg><use href="#i-unread"/></svg><span>Unread</span><b id="count"></b></a>
-      <a href="#/saved" data-view="saved"><svg><use href="#i-heart"/></svg><span>Favorites</span></a>
-      <a href="#/all" data-view="all"><svg><use href="#i-all"/></svg><span>All</span></a>
-    </nav>
-    <nav id="side-feeds" aria-label="Feeds"></nav>
-    <div class="side-foot">
-      <button id="open-feeds"><svg><use href="#i-plus"/></svg><span>Manage feeds</span></button>
-    </div>
-  </aside>
-  <div id="scrim"></div>
+  <nav id="side" aria-label="Dayline">
+    <a class="icon" id="home" href="#/" data-view="unread" aria-label="Home" title="Home (1)"><svg><use href="#i-home"/></svg></a>
+    <a class="icon" href="#/saved" data-view="saved" aria-label="Favorites" title="Favorites (2)"><svg><use href="#i-heart"/></svg></a>
+    <button class="icon" id="open-feeds" aria-label="Feeds" title="Feeds (a)"><svg><use href="#i-plus"/></svg></button>
+    <button class="icon" id="do-theme"><svg><use href="#i-moon"/></svg></button>
+  </nav>
 
   <div id="stage">
-    <div id="bar" role="toolbar" aria-label="Toolbar">
-      <button id="menu" class="icon" aria-label="Menu" aria-expanded="false"><svg><use href="#i-menu"/></svg></button>
-      <a id="home" class="icon" href="#/" aria-label="Home" title="Home (1)"><svg><use href="#i-home"/></svg></a>
-      <a id="crumb" href="#/"></a>
-      <div class="tools" id="list-tools">
-        <form id="search" role="search">
-          <svg><use href="#i-search"/></svg>
-          <input type="search" name="q" placeholder="Search" aria-label="Search articles" autocomplete="off">
-        </form>
+    <div id="top">
+      <div id="list-tools">
+        <form id="search" role="search"><input type="search" name="q" placeholder="Search" aria-label="Search articles" autocomplete="off"></form>
         <button id="do-search" class="icon" aria-label="Search" title="Search (/)"><svg><use href="#i-search"/></svg></button>
-        <button id="do-refresh" class="icon" aria-label="Refresh" title="Refresh (r)"><svg><use href="#i-refresh"/></svg></button>
-        <button id="do-read-all" class="icon" aria-label="Mark all read" title="Mark all read (A)"><svg><use href="#i-checks"/></svg></button>
       </div>
-      <div class="tools" id="article-tools" hidden>
-        <button id="do-copy" title="Copy link to the original (c)"><svg><use href="#i-link"/></svg><span>Copy link</span></button>
-        <button id="do-like" aria-pressed="false" title="Like (s)"><svg><use href="#i-heart"/></svg><span>Like</span></button>
+      <div id="article-tools" hidden>
+        <button id="do-copy" class="icon" aria-label="Copy link" title="Copy link (c)"><svg><use href="#i-link"/></svg></button>
+        <button id="do-like" class="icon" aria-label="Like" aria-pressed="false" title="Like (s)"><svg><use href="#i-heart"/></svg></button>
       </div>
-      <button id="do-theme" class="icon"><svg><use href="#i-moon"/></svg></button>
     </div>
 
     <main id="list-page">
+      <span id="crumb"></span>
       <div id="list"></div>
       <div id="sentinel"></div>
+      <button id="do-read-all" hidden>Mark all read</button>
     </main>
 
     <div id="reader" hidden>
       <article>
-        <p class="meta"><a id="r-feed"></a><time id="r-time"></time><span id="r-author"></span></p>
+        <p class="meta"><a id="r-feed"></a><time id="r-time"></time></p>
         <h1 id="r-title" tabindex="-1"></h1>
         <div id="r-media"></div>
         <div id="r-body"></div>
@@ -91,9 +72,9 @@
         <button type="button" id="pick">Upload a file</button>
         <input type="file" id="file" accept=".opml,.xml,.txt,text/plain" hidden>
       </div>
-      <p class="hint">You can upload OPML from another reader, or a text file of links. Dropping a file anywhere works too.</p>
       <div id="add-results" aria-live="polite"></div>
     </form>
+    <p id="all-link"><a href="#/all">All articles</a></p>
     <ul id="feed-list"></ul>
     <p class="hint" id="export"><a href="/feeds.opml" download>Download all feeds as OPML</a></p>
   </dialog>

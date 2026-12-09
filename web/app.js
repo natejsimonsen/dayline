@@ -103,22 +103,17 @@ async function loadFeeds() {
 
 function showCount() {
   const n = feeds.reduce((sum, f) => sum + f.unread, 0);
-  $("#count").textContent = n || "";
   document.title = n ? `Dayline (${n})` : "Dayline";
   renderSide();
 }
 
 function renderSide() {
-  const mark = (a, on) => on ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current");
-  for (const a of document.querySelectorAll("#side [data-view]")) mark(a, !view.feed && a.dataset.view === view.kind);
-  $("#side-feeds").replaceChildren(...feeds.map((feed) => {
-    const a = el("a", { href: "#/feed/" + feed.id },
-      el("span", { textContent: feed.title || feed.url }), el("b", { textContent: feed.unread || "" }));
-    mark(a, view.feed === feed.id);
-    return a;
-  }));
-  $("#crumb").textContent = view.feed ? feeds.find((f) => f.id === view.feed)?.title ?? "" : { unread: "Unread", saved: "Favorites", all: "All" }[view.kind];
-  $("#crumb").href = viewHash();
+  for (const a of document.querySelectorAll("#side [data-view]")) {
+    const on = !view.feed && a.dataset.view === view.kind;
+    on ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current");
+  }
+  // Home needs no label; the others say where you are.
+  $("#crumb").textContent = view.feed ? feeds.find((f) => f.id === view.feed)?.title ?? "" : { unread: "", saved: "Favorites", all: "All articles" }[view.kind];
 }
 
 // item.saved is what the interface calls a favorite.
@@ -202,9 +197,9 @@ function renderList() {
     if (name !== day) strip(el("h2", { className: "day", textContent: day = name }), item.published);
     const row = el("a", { className: "row", href: "#/item/" + item.id },
       el("span", { className: "title" }),
-      el("time", { textContent: clock(item.published) }),
       el("span", { className: "source" }));
     row.dataset.id = item.id;
+    row.title = clock(item.published);
     strip(row, items[i + 1]?.published ?? item.published - 3600);
   });
   list.replaceChildren(...nodes);
@@ -278,8 +273,7 @@ function renderArticle() {
   setSky(item.published);
   $("#r-feed").textContent = item.feedTitle;
   $("#r-feed").href = "#/feed/" + item.feedId;
-  $("#r-time").textContent = new Date(item.published * 1000).toLocaleString(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
-  $("#r-author").textContent = item.author && item.author !== item.feedTitle ? item.author : "";
+  $("#r-time").textContent = new Date(item.published * 1000).toLocaleString(undefined, { month: "long", day: "numeric", hour: "numeric", minute: "2-digit" });
   $("#r-title").replaceChildren(item.url ? el("a", { href: item.url, target: "_blank", rel: "noopener noreferrer", textContent: item.title }) : item.title);
   $("#r-title").focus({ preventScroll: true });
 
@@ -326,7 +320,6 @@ function showTools() {
   if (!current) return;
   $("#do-copy").hidden = !current.url;
   $("#do-like").setAttribute("aria-pressed", current.saved);
-  $("#do-like span").textContent = current.saved ? "Liked" : "Like";
 }
 
 async function copyLink(item) {
@@ -379,7 +372,6 @@ const fullText = attempt(async ({ quiet = false } = {}) => {
 
 function openFeeds() {
   if ($("#feeds").open) return;
-  showMenu(false);
   renderFeeds();
   $("#add-results").replaceChildren();
   $("#feeds").showModal();
@@ -387,7 +379,7 @@ function openFeeds() {
 }
 
 function renderFeeds() {
-  $("#export").hidden = !feeds.length;
+  $("#export").hidden = $("#all-link").hidden = !feeds.length;
   $("#feed-list").replaceChildren(...feeds.map((feed) => {
     const li = el("li");
     const edit = el("button", { textContent: "Edit", ariaLabel: "Edit " + feed.title, onclick: () => li.querySelector(".feed-edit") ? renderFeeds() : editFeed(feed, li) });
@@ -468,6 +460,7 @@ $("#links").onkeydown = (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKe
 $("#pick").onclick = () => $("#file").click();
 $("#file").onchange = (e) => { addFile(e.target.files[0]); e.target.value = ""; };
 $("#open-feeds").onclick = openFeeds;
+$("#all-link a").onclick = () => $("#feeds").close();
 
 for (const dialog of document.querySelectorAll("dialog")) {
   dialog.querySelector("[data-close]").onclick = () => dialog.close();
@@ -510,7 +503,6 @@ const viewHash = () => view.feed ? "#/feed/" + view.feed : view.kind === "unread
 
 const go = attempt(async () => {
   const r = route();
-  showMenu(false);
   if (r.item) {
     if (!$("#list-page").hidden && items.length) cameFromList = true;
     return openArticle(r.item);
@@ -540,19 +532,18 @@ const go = attempt(async () => {
 
 // ---- actions
 
+let refreshing = false;
 const refresh = attempt(async () => {
-  const button = $("#do-refresh");
-  if (button.disabled) return;
-  button.disabled = true;
-  button.classList.add("busy");
+  if (refreshing) return;
+  refreshing = true;
+  toast("Checking your feeds");
   try {
     const { added } = await api("POST", "/refresh");
     await loadFeeds();
     if (!current) await loadList();
     toast(added ? `${added} new` : "Nothing new");
   } finally {
-    button.disabled = false;
-    button.classList.remove("busy");
+    refreshing = false;
   }
 });
 
@@ -569,13 +560,13 @@ const markAllRead = attempt(async () => {
 });
 
 function showSearch() {
-  $("#bar").classList.add("searching"); // only matters on small screens
+  $("#top").classList.add("searching");
   $("#search input").focus();
 }
 
 function hideSearch() {
   clearTimeout(searchTimer);
-  $("#bar").classList.remove("searching");
+  $("#top").classList.remove("searching");
   $("#search input").value = "";
 }
 
@@ -619,7 +610,6 @@ systemDark.onchange = showTheme;
 showTheme();
 
 $("#do-search").onclick = showSearch;
-$("#do-refresh").onclick = refresh;
 $("#do-read-all").onclick = markAllRead;
 
 const toggleSaved = (item) => item && setState(item, { saved: !item.saved });
@@ -627,19 +617,6 @@ $("#do-like").onclick = () => toggleSaved(current);
 $("#do-copy").onclick = () => copyLink(current);
 $("#do-theme").onclick = toggleTheme;
 $("#home").onclick = () => { if (location.hash.replace(/^#\/?/, "") === "") scrollTo({ top: 0, behavior: "smooth" }); };
-$("#crumb").onclick = (e) => {
-  e.preventDefault();
-  current ? closeArticle() : scrollTo({ top: 0, behavior: "smooth" });
-};
-
-// On small screens the side toolbar is a drawer.
-function showMenu(open) {
-  document.body.classList.toggle("menu-open", open);
-  $("#menu").setAttribute("aria-expanded", open);
-}
-$("#menu").onclick = () => showMenu(!document.body.classList.contains("menu-open"));
-$("#scrim").onclick = () => showMenu(false);
-
 // ---- keyboard
 
 addEventListener("keydown", (e) => {
@@ -656,7 +633,7 @@ addEventListener("keydown", (e) => {
     k: () => move(-1),
     o: open,
     h: () => current && closeArticle(),
-    Escape: () => document.body.classList.contains("menu-open") ? showMenu(false) : current ? closeArticle() : view.q && cancelSearch(),
+    Escape: () => current ? closeArticle() : view.q && cancelSearch(),
     g: () => current ? scrollTo(0, 0) : (select(0), scrollTo(0, 0)),
     G: () => current ? scrollTo(0, document.body.scrollHeight) : select(items.length - 1),
     s: () => toggleSaved(item),
