@@ -50,6 +50,12 @@ CREATE TABLE IF NOT EXISTS ai_checks (
 	reasons TEXT NOT NULL, -- JSON list
 	words   INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS progress ( -- how far into an article you've read
+	item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+	block   REAL NOT NULL,
+	percent INTEGER NOT NULL,
+	at      INTEGER NOT NULL
+);
 -- Earlier versions stored date-only posts at midnight UTC; see convert in feeds.go.
 UPDATE items SET published = published + 43200 WHERE published % 86400 = 0;
 CREATE INDEX IF NOT EXISTS items_by_date ON items (published DESC, id DESC);
@@ -68,20 +74,30 @@ type Feed struct {
 }
 
 type Item struct {
-	ID        int64  `json:"id"`
-	FeedID    int64  `json:"feedId"`
-	FeedTitle string `json:"feedTitle"`
-	GUID      string `json:"-"`
-	URL       string `json:"url"`
-	Title     string `json:"title"`
-	Author    string `json:"author,omitempty"`
-	Content   string `json:"content,omitempty"`
-	Full      string `json:"full,omitempty"`
-	AudioURL  string `json:"audioUrl,omitempty"`
-	Published int64  `json:"published"`
-	Read      bool   `json:"read"`
-	Saved     bool   `json:"saved"`
-	LooksAI   bool   `json:"looksAI,omitempty"` // scored above labelAbove
+	ID        int64     `json:"id"`
+	FeedID    int64     `json:"feedId"`
+	FeedTitle string    `json:"feedTitle"`
+	GUID      string    `json:"-"`
+	URL       string    `json:"url"`
+	Title     string    `json:"title"`
+	Author    string    `json:"author,omitempty"`
+	Content   string    `json:"content,omitempty"`
+	Full      string    `json:"full,omitempty"`
+	AudioURL  string    `json:"audioUrl,omitempty"`
+	Published int64     `json:"published"`
+	Read      bool      `json:"read"`
+	Saved     bool      `json:"saved"`
+	Progress  *Progress `json:"progress,omitempty"`
+	LooksAI   bool      `json:"looksAI,omitempty"` // scored above labelAbove
+}
+
+// Progress is your place in an article.
+type Progress struct {
+	// The paragraph at the top of the screen, counting from 0, plus how far
+	// through it. Unlike a scroll position, it's the same on every screen size.
+	Block   float64 `json:"block"`
+	Percent int     `json:"percent"`
+	At      int64   `json:"at"` // when, in unix milliseconds
 }
 
 type Store struct{ db *sql.DB }
@@ -325,13 +341,19 @@ func (s *Store) Items(ctx context.Context, q ItemQuery) ([]Item, error) {
 }
 
 func (s *Store) Item(ctx context.Context, id int64) (it Item, err error) {
+	var p Progress
 	err = s.db.QueryRowContext(ctx, `
 		SELECT i.id, i.feed_id, f.title, i.url, i.title, i.author, i.content, i.full_content,
-		       i.audio_url, i.published, i.read, i.saved, COALESCE(c.score, 0) > ?
+		       i.audio_url, i.published, i.read, i.saved, COALESCE(c.score, 0) > ?,
+		       COALESCE(p.block, 0), COALESCE(p.percent, 0), COALESCE(p.at, 0)
 		FROM items i JOIN feeds f ON f.id = i.feed_id LEFT JOIN ai_checks c ON c.item_id = i.id
+		LEFT JOIN progress p ON p.item_id = i.id
 		WHERE i.id = ?`, labelAbove, id).
 		Scan(&it.ID, &it.FeedID, &it.FeedTitle, &it.URL, &it.Title, &it.Author, &it.Content, &it.Full,
-			&it.AudioURL, &it.Published, &it.Read, &it.Saved, &it.LooksAI)
+			&it.AudioURL, &it.Published, &it.Read, &it.Saved, &it.LooksAI, &p.Block, &p.Percent, &p.At)
+	if p.At > 0 {
+		it.Progress = &p
+	}
 	return it, err
 }
 
@@ -396,6 +418,17 @@ func (s *Store) SetState(ctx context.Context, ids []int64, read, saved *bool) er
 	_, err = s.db.ExecContext(ctx, `
 		UPDATE items SET read = COALESCE(?, read), saved = COALESCE(?, saved)
 		WHERE id IN (SELECT value FROM json_each(?))`, read, saved, string(list))
+	return err
+}
+
+// SetProgress saves your place in an article, unless a later one is already
+// saved, as when an offline phone catches up.
+func (s *Store) SetProgress(ctx context.Context, id int64, p Progress) error {
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO progress (item_id, block, percent, at)
+		SELECT id, ?, ?, ? FROM items WHERE id = ?
+		ON CONFLICT (item_id) DO UPDATE SET block = excluded.block, percent = excluded.percent, at = excluded.at
+		WHERE excluded.at > progress.at`, max(0, p.Block), max(0, min(100, p.Percent)), min(p.At, time.Now().Add(time.Minute).UnixMilli()), id)
 	return err
 }
 

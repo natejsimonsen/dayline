@@ -68,6 +68,7 @@ svg { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; s
 #search input:focus { box-shadow: 0 0 0 2px var(--sky); }
 
 .ai-label { display: inline-block; padding: 1px 7px; border-radius: 6px; font-size: 12px; line-height: 18px; font-weight: 650; letter-spacing: .02em; vertical-align: 2px; color: var(--ink); background: color-mix(in srgb, var(--ink) 15%, transparent); }
+#percent { position: fixed; z-index: 2; right: calc(14px + env(safe-area-inset-right)); bottom: calc(14px + env(safe-area-inset-bottom)); padding: 4px 9px; border-radius: 12px; font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; color: var(--soft); background: color-mix(in srgb, var(--bg) 78%, transparent); pointer-events: none; }
 #do-like svg { transition: fill .2s, color .2s; }
 #do-like[aria-pressed="true"] svg, .row .source svg { color: var(--heart); fill: currentColor; }
 #do-like[aria-pressed="true"] svg { animation: beat .45s cubic-bezier(.2, 1.6, .4, 1); }

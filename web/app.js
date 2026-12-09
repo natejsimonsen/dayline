@@ -338,11 +338,18 @@ async function openArticle(id) {
     if ($("#reader").hidden) listScroll = scrollY;
     $("#list-page").hidden = true;
     $("#reader").hidden = false;
-    renderArticle();
+    moved = false;
     scrollTo(0, 0);
+    renderArticle();
   };
   document.startViewTransition ? document.startViewTransition(show) : show();
   if (!item.read) setState(item, { read: true });
+  // If the last save was lost, say as a page closed, send it now.
+  const here = savedPlaces().get(id);
+  if (here && here.at > (item.progress?.at ?? 0)) {
+    place = { id, progress: here };
+    sendPlace();
+  }
   if (isTeaser(item) && !item.full && !item.audioUrl && !videoId(item)) fullText({ quiet: true });
 }
 
@@ -406,6 +413,8 @@ function renderArticle() {
     $("#r-body").append(el("p", {}, el("a", { href: item.url, target: "_blank", rel: "noopener noreferrer", textContent: "Read the rest on " + new URL(item.url).host })));
   }
   showTools();
+  findPlace();
+  showPercent();
 }
 
 function absolute(href, base) {
@@ -440,6 +449,91 @@ async function copyText(text) {
   box.remove();
   return copied;
 }
+
+// ---- your place: saved as you read, so you can pick up here or on another device
+
+const BLOCKS = "p, li, h1, h2, h3, h4, h5, h6, pre, blockquote, figure, img, table";
+const TOP = 80; // px below the top of the screen that counts as where you're reading
+let moved = false; // whether you've scrolled this article yourself yet
+let place = null;  // what to save: { id, progress }
+let placeTimer;
+
+// How far through the article the screen is. Null if it all fits.
+function percentRead() {
+  const length = $("#r-body").getBoundingClientRect().bottom + scrollY - innerHeight;
+  return length > 100 ? Math.max(0, Math.min(100, Math.round(scrollY / length * 100))) : null;
+}
+
+function showPercent() {
+  const percent = percentRead();
+  $("#percent").hidden = percent === null;
+  $("#percent").textContent = percent + "%";
+}
+
+function notePlace() {
+  const percent = percentRead();
+  if (percent === null) return;
+  const blocks = [...$("#r-body").querySelectorAll(BLOCKS)];
+  const i = blocks.findIndex((b) => b.getBoundingClientRect().bottom > TOP);
+  const box = i < 0 ? null : blocks[i].getBoundingClientRect();
+  const within = box?.height ? Math.max(0, Math.min(1, (TOP - box.top) / box.height)) : 0;
+  const progress = { block: i < 0 ? blocks.length : i + within, percent, at: Date.now() };
+  place = { id: current.id, progress };
+  // Kept in this browser right away, which covers reloads; sent to the server a moment later.
+  const places = savedPlaces();
+  places.delete(current.id); // so it goes to the back of the line
+  places.set(current.id, progress);
+  remember.set("places", JSON.stringify([...places].slice(-200)));
+  placeTimer ??= setTimeout(sendPlace, 1500);
+}
+
+function savedPlaces() {
+  try { return new Map(JSON.parse(remember.get("places")) ?? []); } catch { return new Map(); }
+}
+
+function sendPlace() {
+  clearTimeout(placeTimer);
+  placeTimer = null;
+  if (!place || publicView) return;
+  const { id, progress } = place;
+  place = null;
+  // keepalive lets this finish even if the page is closing
+  fetch("/api/items/state", { method: "POST", keepalive: true, body: JSON.stringify({ ids: [id], progress }) })
+    .catch(() => keepForLater(id, { progress }));
+}
+
+// Scrolls to where you left off, until you scroll yourself.
+function findPlace() {
+  if (moved || !current) return;
+  const here = savedPlaces().get(current.id);
+  const there = current.progress;
+  const last = (here?.at ?? 0) > (there?.at ?? 0) ? here : there;
+  if (!last || last.percent >= 98) return; // finished, so start over
+  const block = $("#r-body").querySelectorAll(BLOCKS)[Math.floor(last.block)];
+  if (!block) return scrollTo(0, last.percent / 100 * (document.documentElement.scrollHeight - innerHeight));
+  const box = block.getBoundingClientRect();
+  if (last.block < 1 && last.percent < 2) return;
+  scrollTo(0, box.top + scrollY + (last.block % 1) * box.height - TOP);
+}
+
+history.scrollRestoration = "manual";
+for (const type of ["wheel", "touchmove", "pointerdown", "keydown"]) {
+  addEventListener(type, () => { moved = !!current; }, { passive: true });
+}
+// Pictures push the text down as they load.
+$("#r-body").addEventListener("load", findPlace, true);
+let placeFrame = 0;
+addEventListener("scroll", () => {
+  if (!current || placeFrame) return;
+  placeFrame = requestAnimationFrame(() => {
+    placeFrame = 0;
+    if (!current || $("#reader").hidden) return;
+    showPercent();
+    if (moved) notePlace();
+  });
+}, { passive: true });
+addEventListener("pagehide", sendPlace);
+document.addEventListener("visibilitychange", () => document.hidden && sendPlace());
 
 function closeArticle() {
   if (cameFromList) history.back();
@@ -654,6 +748,7 @@ function route() {
 const viewHash = () => view.feed ? "#/feed/" + view.feed : view.kind === "unread" ? "#/" : "#/" + view.kind + (view.range && "/" + view.range);
 
 const go = attempt(async () => {
+  sendPlace();
   const r = route();
   if (r.item) {
     if (!$("#list-page").hidden && items.length) cameFromList = true;

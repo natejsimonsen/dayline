@@ -50,7 +50,7 @@ func PublicRoutes(store *Store) http.Handler {
 
 	mux.HandleFunc("GET /api/items/{id}", serveJSON(func(r *http.Request) (any, error) {
 		it, err := store.Item(r.Context(), pathID(r))
-		it.Read, it.LooksAI = false, false
+		it.Read, it.LooksAI, it.Progress = false, false, nil
 		return it, err
 	}))
 

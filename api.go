@@ -106,12 +106,18 @@ func Routes(store *Store, feeds *Feeds, ai *AI, nightly *Nightly) http.Handler {
 		var in struct {
 			IDs         []int64
 			Read, Saved *bool
+			Progress    *Progress
 		}
 		if err := decode(r, &in); err != nil {
 			return nil, err
 		}
 		if err := store.SetState(r.Context(), in.IDs, in.Read, in.Saved); err != nil {
 			return nil, err
+		}
+		if in.Progress != nil && len(in.IDs) == 1 {
+			if err := store.SetProgress(r.Context(), in.IDs[0], *in.Progress); err != nil {
+				return nil, err
+			}
 		}
 		if in.Read != nil && *in.Read {
 			articlesRead.Add(float64(len(in.IDs)))

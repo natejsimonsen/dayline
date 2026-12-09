@@ -316,3 +316,33 @@ func TestNightlyLabels(t *testing.T) {
 		t.Error("labels are public")
 	}
 }
+
+func TestProgress(t *testing.T) {
+	store, feeds := setup(t)
+	id, _, _ := store.AddFeed(t.Context(), "https://example.com/f", "F", "")
+	store.SaveItems(t.Context(), id, []Item{{GUID: "a", Published: time.Now().Unix()}}, time.Time{})
+	h := Routes(store, feeds, NewAI(store, feeds, "", ""), &Nightly{})
+	save := func(body string) int {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("POST", "/api/items/state", strings.NewReader(body)))
+		return w.Code
+	}
+	for _, body := range []string{
+		`{"ids":[1],"progress":{"block":12.5,"percent":40,"at":2000}}`,
+		`{"ids":[1],"progress":{"block":3,"percent":9,"at":1000}}`,  // older, so ignored
+		`{"ids":[99],"progress":{"block":3,"percent":9,"at":1000}}`, // no such article
+	} {
+		if code := save(body); code != 200 {
+			t.Fatal(code, body)
+		}
+	}
+	it, _ := store.Item(t.Context(), 1)
+	if it.Progress == nil || it.Progress.Block != 12.5 || it.Progress.Percent != 40 || it.Read {
+		t.Fatalf("%+v %+v", it, it.Progress)
+	}
+	w := httptest.NewRecorder()
+	PublicRoutes(store).ServeHTTP(w, httptest.NewRequest("GET", "/api/items/1", nil))
+	if strings.Contains(w.Body.String(), "progress") {
+		t.Error("progress is public")
+	}
+}
