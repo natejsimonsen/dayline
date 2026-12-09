@@ -25,7 +25,8 @@ Copy `.deploy.env.example` to `.deploy.env`, set your server, then:
     ./deploy.sh
 
 It tests, copies the code over SSH, rebuilds the container and serves it over
-HTTPS on your tailnet. The server needs Docker Compose and Tailscale.
+HTTPS on your tailnet. The server needs Docker Compose, Tailscale and
+passwordless sudo (for `tailscale serve`).
 
 **There is no login.** Anyone on your LAN or tailnet can use it, so don't put it
 on the public internet. To limit it to Tailscale, change the port in

@@ -9,4 +9,4 @@ cd "$(dirname "$0")"
 go test ./...
 rsync -az --delete --exclude .git --exclude .deploy.env --exclude '*.db*' ./ "$HOST:dayline/"
 # shellcheck disable=SC2029
-ssh "$HOST" "cd dayline && docker compose up -d --build --wait && tailscale serve --bg --https=${TAILSCALE_PORT:-8443} http://127.0.0.1:8090"
+ssh "$HOST" "cd dayline && docker compose up -d --build --wait && sudo -n tailscale serve --bg --https=${TAILSCALE_PORT:-8443} http://127.0.0.1:8090"
