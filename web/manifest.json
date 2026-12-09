@@ -1,8 +1,23 @@
 {
-  "name": "Dayline", "short_name": "Dayline", "start_url": "/", "display": "standalone",
-  "background_color": "#171a2c", "theme_color": "#171a2c",
+  "id": "/",
+  "name": "Dayline",
+  "short_name": "Dayline",
+  "description": "A minimal feed reader",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#171a2c",
+  "theme_color": "#171a2c",
+  "categories": ["news"],
   "icons": [
-    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" },
-    { "src": "/icon.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
-  ]
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icon.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/icon.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ],
+  "shortcuts": [
+    { "name": "Today", "url": "/#/all/today", "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }] },
+    { "name": "Favorites", "url": "/#/saved", "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }] }
+  ],
+  "share_target": { "action": "/", "method": "GET", "enctype": "application/x-www-form-urlencoded", "params": { "url": "shared-url", "text": "shared-text" } }
 }

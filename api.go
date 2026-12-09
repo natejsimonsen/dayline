@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"database/sql"
 	"embed"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log"
@@ -174,6 +177,20 @@ func Routes(store *Store, feeds *Feeds, ai *AI) http.Handler {
 		panic(err)
 	}
 	static := http.FileServerFS(web)
+
+	// The service worker carries a fingerprint of web/, so a deploy updates the
+	// installed app.
+	worker, err := fs.ReadFile(web, "sw.js")
+	if err != nil {
+		panic(err)
+	}
+	worker = bytes.ReplaceAll(worker, []byte("__VERSION__"), []byte(fingerprint(web)))
+	mux.HandleFunc("GET /sw.js", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/javascript")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Write(worker)
+	})
+
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		cache := "no-cache"
 		if strings.HasPrefix(r.URL.Path, "/fonts/") {
@@ -186,6 +203,20 @@ func Routes(store *Store, feeds *Feeds, ai *AI) http.Handler {
 	// There is no login, so refuse writes that other websites try to make
 	// through your browser.
 	return secure(http.NewCrossOriginProtection().Handler(mux))
+}
+
+func fingerprint(files fs.FS) string {
+	hash := sha256.New()
+	fs.WalkDir(files, ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := fs.ReadFile(files, path)
+		fmt.Fprintln(hash, path)
+		hash.Write(data)
+		return err
+	})
+	return fmt.Sprintf("%x", hash.Sum(nil))[:12]
 }
 
 func secure(next http.Handler) http.Handler {

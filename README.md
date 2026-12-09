@@ -40,6 +40,12 @@ on the public internet. To limit it to Tailscale, change the port in
 `GET /api/items?view=saved` lists favorites, for a [Homepage](https://gethomepage.dev)
 `customapi` widget.
 
+## Install it as an app
+
+Open the HTTPS address and choose Install (Android and desktop Chrome) or
+Share, then Add to Home Screen (iPhone). It keeps recent articles for reading
+offline; likes and reads made offline are sent later. Browsers only allow this over HTTPS.
+
 ## Maintain
 
 There is no frontend build step: edit `web/` and restart.
@@ -52,6 +58,7 @@ There is no frontend build step: edit `web/` and restart.
 | `ai.go` | The About panel: who wrote it, and was it AI |
 | `api.go` | HTTP routes |
 | `web/app.js` | The interface. The sky colors are at the top |
+| `web/sw.js` | Offline support |
 | `web/app.css` | Styles. Theme colors are at the top |
 | `dayline_test.go` | `go test ./...` |
 

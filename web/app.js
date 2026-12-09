@@ -60,11 +60,18 @@ async function api(method, path, body) {
       body: body === undefined || typeof body === "string" ? body : JSON.stringify(body),
     });
   } catch {
-    throw new Error("Can't reach the Dayline server");
+    throw Object.assign(new Error("Can't reach Dayline. Check your connection or Tailscale"), { offline: true });
   }
+  if (method === "GET") showOffline(res.headers.has("X-Dayline-Saved"));
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || "Something broke on the server");
   return data;
+}
+
+let offline = false;
+function showOffline(is) {
+  if (is && !offline) toast("You're offline. Showing saved articles");
+  offline = is;
 }
 
 // Runs an async action and shows its error, if any, as a toast.
@@ -133,8 +140,34 @@ async function setState(item, change) {
   };
   apply(change);
   try { await api("POST", "/items/state", { ids: [item.id], ...change }); }
-  catch (e) { apply(before); toast(e.message); }
+  catch (e) {
+    if (e.offline) return keepForLater(item.id, change);
+    apply(before);
+    toast(e.message);
+  }
 }
+
+// Likes and reads made offline wait here, and are sent when the connection is back.
+function waiting() {
+  try { return JSON.parse(remember.get("waiting")) ?? {}; } catch { return {}; }
+}
+
+function keepForLater(id, change) {
+  const all = waiting();
+  all[id] = { ...all[id], ...change };
+  remember.set("waiting", JSON.stringify(all));
+}
+
+async function sendWaiting() {
+  for (const [id, change] of Object.entries(waiting())) {
+    await api("POST", "/items/state", { ids: [Number(id)], ...change });
+    const all = waiting();
+    delete all[id];
+    remember.set("waiting", JSON.stringify(all));
+  }
+}
+
+const withWaiting = (item) => Object.assign(item, waiting()[item.id]);
 
 // ---- list
 
@@ -143,8 +176,10 @@ async function loadList() {
   const data = await api("GET", "/items?" + listParams());
   if (mine !== loading) return;
   ({ items, more, newestId } = data);
+  items.forEach(withWaiting);
   selected = -1;
   renderList();
+  saveForOffline();
 }
 
 async function loadMore() {
@@ -155,7 +190,7 @@ async function loadMore() {
   try {
     const data = await api("GET", `/items?${listParams()}&beforeTime=${last.published}&beforeId=${last.id}`);
     if (mine !== loading) return;
-    items.push(...data.items);
+    items.push(...data.items.map(withWaiting));
     more = data.more;
     renderList();
   } catch (e) {
@@ -165,13 +200,13 @@ async function loadMore() {
 }
 
 // Searching from Unread looks through everything.
-const listParams = () => new URLSearchParams({ view: view.q && view.kind === "unread" ? "all" : view.kind, feed: view.feed, since: since(), q: view.q });
+const listParams = (v = view) => new URLSearchParams({ view: v.q && v.kind === "unread" ? "all" : v.kind, feed: v.feed, range: v.range, since: since(v), q: v.q });
 
 const DAYS = { today: 0, week: 7, month: 30, year: 365 };
-function since() {
-  if (!view.range) return 0;
-  if (view.range === "today") return new Date().setHours(0, 0, 0, 0) / 1000; // since midnight
-  return Math.floor(now() - DAYS[view.range] * 86400);
+function since({ range }) {
+  if (!range) return 0;
+  if (range === "today") return new Date().setHours(0, 0, 0, 0) / 1000; // since midnight
+  return Math.floor(now() - DAYS[range] * 86400);
 }
 
 function dayName(unix) {
@@ -251,10 +286,26 @@ function emptyState() {
 
 new IntersectionObserver(([e]) => e.isIntersecting && attempt(loadMore)(), { rootMargin: "800px" }).observe($("#sentinel"));
 
+// With the app installed or opened over HTTPS, fetching an article also saves it
+// for offline reading (see sw.js). This does that ahead of time.
+let saving = false;
+async function saveForOffline() {
+  if (saving || offline || !navigator.serviceWorker?.controller) return;
+  saving = true;
+  try {
+    const lists = ["unread", "saved", "all"].map((kind) => listParams({ kind, feed: 0, range: "", q: "" }));
+    for (const path of ["/api/feeds", ...lists.map((l) => "/api/items?" + l)]) await fetch(path);
+    for (const item of items.slice(0, 40)) {
+      const path = "/api/items/" + item.id;
+      if (!(await caches.match(path))) await fetch(path);
+    }
+  } catch {} finally { saving = false; }
+}
+
 // ---- reader
 
 async function openArticle(id) {
-  const item = await api("GET", "/items/" + id);
+  const item = withWaiting(await api("GET", "/items/" + id));
   if (route().item !== id) return; // moved on while loading
   item.content ??= ""; // left out when the feed sends none
   current = item;
@@ -386,6 +437,7 @@ const fullText = attempt(async ({ quiet = false } = {}) => {
   if (!quiet) toast("Loading the full article");
   try {
     item.full = (await api("POST", `/items/${item.id}/full`)).full;
+    fetch("/api/items/" + item.id).catch(() => {}); // so the offline copy has it too
     if (!quiet && current === item) renderArticle();
   } catch (e) {
     if (!quiet) throw e;
@@ -568,11 +620,13 @@ const go = attempt(async () => {
   const r = route();
   if (r.item) {
     if (!$("#list-page").hidden && items.length) cameFromList = true;
-    return openArticle(r.item);
+    try { return await openArticle(r.item); }
+    catch (e) { location.replace(viewHash()); throw e; }
   }
   const back = !$("#reader").hidden; // returning from an article
   const sameView = r.kind === view.kind && r.feed === view.feed && r.range === view.range;
   current = null;
+  if (updated) return location.reload(); // a new version is ready
   cameFromList = false;
   setSky(now());
   if (!sameView) { view = { kind: r.kind, feed: r.feed, range: r.range, q: "" }; hideSearch(); }
@@ -612,7 +666,7 @@ const refresh = attempt(async () => {
 
 const markAllRead = attempt(async () => {
   if ($("#do-read-all").hidden || current) return;
-  const { ids } = await api("POST", "/read-all", { feed: view.feed, upToId: newestId, since: since() });
+  const { ids } = await api("POST", "/read-all", { feed: view.feed, upToId: newestId, since: since(view) });
   const reload = async () => { await loadFeeds(); if (!current) await loadList(); };
   await reload();
   scrollTo(0, 0);
@@ -660,6 +714,7 @@ function showTheme() {
   const label = isDark() ? "Switch to light" : "Switch to dark";
   $("#do-theme").ariaLabel = label;
   $("#do-theme").title = label + " (t)";
+  $("meta[name=theme-color]").content = isDark() ? "#171a2c" : "#f1f3fa"; // the phone's status bar
   $("#do-theme use").setAttribute("href", isDark() ? "#i-sun" : "#i-moon");
 }
 
@@ -730,8 +785,53 @@ let hiddenAt = 0;
 document.addEventListener("visibilitychange", attempt(async () => {
   if (document.hidden) { hiddenAt = now(); return; }
   if (now() - hiddenAt < 300) return;
+  await sendWaiting().catch(() => {});
   await loadFeeds();
   if (!current && scrollY < 200) await loadList();
 }));
 setSky(now());
-attempt(loadFeeds)().then(go);
+attempt(loadFeeds)().then(go).then(openShared);
+addEventListener("online", () => sendWaiting().catch(() => {}));
+sendWaiting().catch(() => {});
+
+// A link shared to Dayline from another app goes to the add box.
+function openShared() {
+  const q = new URLSearchParams(location.search);
+  const text = [q.get("shared-url"), q.get("shared-text")].filter(Boolean).join(" ");
+  if (!text) return;
+  history.replaceState(null, "", "/" + location.hash);
+  openFeeds();
+  $("#links").value = text.match(/https?:\/\/\S+/)?.[0] ?? text;
+}
+
+// ---- app: install, offline and updates (HTTPS only; browsers don't allow it otherwise)
+
+let updated = false;
+if (navigator.serviceWorker) {
+  const firstVisit = !navigator.serviceWorker.controller;
+  // Browsers put off checking for a new version, so check on every open.
+  const check = () => navigator.serviceWorker.register("/sw.js").then((r) => r.update()).catch(() => {});
+  check();
+  document.addEventListener("visibilitychange", () => document.hidden || check());
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (firstVisit) return saveForOffline();
+    updated = true;
+    if (!current && !$("dialog[open]")) location.reload();
+  });
+}
+
+let installPrompt;
+addEventListener("beforeinstallprompt", (e) => {
+  e.preventDefault();
+  installPrompt = e;
+  $("#install").hidden = false;
+});
+$("#install").onclick = () => { installPrompt?.prompt(); $("#install").hidden = true; };
+
+// On phones the toolbars step aside as you read down, and return as you scroll up.
+let lastY = 0;
+addEventListener("scroll", () => {
+  if (Math.abs(scrollY - lastY) < 8) return;
+  document.body.classList.toggle("scrolled", scrollY > lastY && scrollY > 80);
+  lastY = scrollY;
+}, { passive: true });

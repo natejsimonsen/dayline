@@ -159,6 +159,9 @@ func TestAPI(t *testing.T) {
 	if w := do("GET", "/api/items/12345", ""); w.Code != 404 {
 		t.Fatal(w.Code)
 	}
+	if w := do("GET", "/sw.js", ""); w.Code != 200 || strings.Contains(w.Body.String(), "__VERSION__") {
+		t.Fatal(w.Code)
+	}
 	if w := do("GET", "/", ""); w.Code != 200 || !strings.Contains(w.Body.String(), "Dayline") {
 		t.Fatal(w.Code)
 	}
