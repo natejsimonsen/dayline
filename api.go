@@ -27,30 +27,7 @@ type userError struct{ error }
 func Routes(store *Store, feeds *Feeds, ai *AI) http.Handler {
 	mux := http.NewServeMux()
 
-	// api registers a handler whose result is sent as JSON.
-	api := func(pattern string, fn func(r *http.Request) (any, error)) {
-		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-			r.Body = http.MaxBytesReader(w, r.Body, maxBody)
-			out, err := fn(r)
-			status := http.StatusOK
-			var ue userError
-			switch {
-			case errors.As(err, &ue):
-				status, out = http.StatusUnprocessableEntity, map[string]string{"error": err.Error()}
-			case errors.Is(err, sql.ErrNoRows):
-				status, out = http.StatusNotFound, map[string]string{"error": "That no longer exists"}
-			case err != nil:
-				log.Printf("%s %s: %v", r.Method, r.URL.Path, err)
-				status, out = http.StatusInternalServerError, map[string]string{"error": "Something broke on the server"}
-			case out == nil:
-				out = map[string]bool{"ok": true}
-			}
-			w.Header().Set("Content-Type", "application/json")
-			w.Header().Set("Cache-Control", "no-store")
-			w.WriteHeader(status)
-			json.NewEncoder(w).Encode(out)
-		})
-	}
+	api := func(pattern string, fn apiFunc) { mux.HandleFunc(pattern, serveJSON(fn)) }
 
 	api("GET /api/feeds", func(r *http.Request) (any, error) { return store.Feeds() })
 
@@ -83,19 +60,7 @@ func Routes(store *Store, feeds *Feeds, ai *AI) http.Handler {
 
 	api("DELETE /api/feeds/{id}", func(r *http.Request) (any, error) { return nil, store.DeleteFeed(pathID(r)) })
 
-	api("GET /api/items", func(r *http.Request) (any, error) {
-		q := r.URL.Query()
-		num := func(key string) int64 { n, _ := strconv.ParseInt(q.Get(key), 10, 64); return n }
-		newest, err := store.NewestID()
-		if err != nil {
-			return nil, err
-		}
-		items, err := store.Items(ItemQuery{
-			View: q.Get("view"), FeedID: num("feed"), Search: q.Get("q"), Since: num("since"),
-			BeforeTime: num("beforeTime"), BeforeID: num("beforeId"), Limit: pageSize,
-		})
-		return map[string]any{"items": items, "newestId": newest, "more": len(items) == pageSize}, err
-	})
+	api("GET /api/items", func(r *http.Request) (any, error) { return listItems(store, r, r.URL.Query().Get("view")) })
 
 	api("GET /api/items/{id}", func(r *http.Request) (any, error) { return store.Item(pathID(r)) })
 
@@ -172,6 +137,62 @@ func Routes(store *Store, feeds *Feeds, ai *AI) http.Handler {
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") })
 
+	serveWeb(mux)
+
+	// There is no login, so refuse writes that other websites try to make
+	// through your browser.
+	return secure(http.NewCrossOriginProtection().Handler(mux))
+}
+
+type apiFunc func(r *http.Request) (any, error)
+
+// serveJSON turns a function's result, or its error, into a JSON response.
+func serveJSON(fn apiFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+		out, err := fn(r)
+		status := http.StatusOK
+		var ue userError
+		switch {
+		case errors.As(err, &ue):
+			status, out = http.StatusUnprocessableEntity, map[string]string{"error": err.Error()}
+		case errors.Is(err, sql.ErrNoRows):
+			status, out = http.StatusNotFound, map[string]string{"error": "That no longer exists"}
+		case err != nil:
+			log.Printf("%s %s: %v", r.Method, r.URL.Path, err)
+			status, out = http.StatusInternalServerError, map[string]string{"error": "Something broke on the server"}
+		case out == nil:
+			out = map[string]bool{"ok": true}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(status)
+		json.NewEncoder(w).Encode(out)
+	}
+}
+
+type itemPage struct {
+	Items    []Item `json:"items"`
+	NewestID int64  `json:"newestId"`
+	More     bool   `json:"more"`
+}
+
+func listItems(store *Store, r *http.Request, view string) (itemPage, error) {
+	q := r.URL.Query()
+	num := func(key string) int64 { n, _ := strconv.ParseInt(q.Get(key), 10, 64); return n }
+	newest, err := store.NewestID()
+	if err != nil {
+		return itemPage{}, err
+	}
+	items, err := store.Items(ItemQuery{
+		View: view, FeedID: num("feed"), Search: q.Get("q"), Since: num("since"),
+		BeforeTime: num("beforeTime"), BeforeID: num("beforeId"), Limit: pageSize,
+	})
+	return itemPage{items, newest, len(items) == pageSize}, err
+}
+
+// serveWeb adds the interface: everything in web/.
+func serveWeb(mux *http.ServeMux) {
 	web, err := fs.Sub(webFiles, "web")
 	if err != nil {
 		panic(err)
@@ -191,7 +212,7 @@ func Routes(store *Store, feeds *Feeds, ai *AI) http.Handler {
 		w.Write(worker)
 	})
 
-	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		cache := "no-cache"
 		if strings.HasPrefix(r.URL.Path, "/fonts/") {
 			cache = "public, max-age=31536000, immutable"
@@ -199,10 +220,6 @@ func Routes(store *Store, feeds *Feeds, ai *AI) http.Handler {
 		w.Header().Set("Cache-Control", cache)
 		static.ServeHTTP(w, r)
 	})
-
-	// There is no login, so refuse writes that other websites try to make
-	// through your browser.
-	return secure(http.NewCrossOriginProtection().Handler(mux))
 }
 
 func fingerprint(files fs.FS) string {

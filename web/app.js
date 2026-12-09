@@ -62,10 +62,18 @@ async function api(method, path, body) {
   } catch {
     throw Object.assign(new Error("Can't reach Dayline. Check your connection or Tailscale"), { offline: true });
   }
+  showPublic(res.headers.has("X-Dayline-Public"));
   if (method === "GET") showOffline(res.headers.has("X-Dayline-Saved"));
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || "Something broke on the server");
   return data;
+}
+
+// People outside the tailnet get a view-only copy; app.css hides what they can't use.
+let publicView = false;
+function showPublic(is) {
+  publicView = is;
+  document.documentElement.classList.toggle("public", is);
 }
 
 let offline = false;
@@ -126,6 +134,7 @@ function renderSide() {
 
 // item.saved is what the interface calls a favorite.
 async function setState(item, change) {
+  if (publicView) return;
   const before = { read: item.read, saved: item.saved };
   const apply = (state) => {
     const wasRead = item.read;
@@ -433,6 +442,10 @@ async function step(by) {
 const fullText = attempt(async ({ quiet = false } = {}) => {
   const item = current;
   if (!item?.url || item.full || item.loadingFull) return;
+  if (publicView) {
+    item.triedFull = true;
+    return renderArticle();
+  }
   item.loadingFull = true;
   if (!quiet) toast("Loading the full article");
   try {
@@ -451,7 +464,7 @@ const fullText = attempt(async ({ quiet = false } = {}) => {
 
 function openAbout() {
   const item = current;
-  if (!item || $("#about").open) return;
+  if (!item || $("#about").open || publicView) return;
   // Company blogs credit a person per post; show both.
   const author = item.author && !item.author.includes("@") ? item.author : "";
   $("#about-name").textContent = author || item.feedTitle;
@@ -487,7 +500,7 @@ function verdict({ score, reasons }) {
 // ---- feeds
 
 function openFeeds() {
-  if ($("#feeds").open) return;
+  if ($("#feeds").open || publicView) return;
   renderFeeds();
   $("#add-results").replaceChildren();
   $("#feeds").showModal();
@@ -651,7 +664,7 @@ const go = attempt(async () => {
 
 let refreshing = false;
 const refresh = attempt(async () => {
-  if (refreshing) return;
+  if (refreshing || publicView) return;
   refreshing = true;
   toast("Checking your feeds");
   try {
@@ -665,7 +678,7 @@ const refresh = attempt(async () => {
 });
 
 const markAllRead = attempt(async () => {
-  if ($("#do-read-all").hidden || current) return;
+  if ($("#do-read-all").hidden || current || publicView) return;
   const { ids } = await api("POST", "/read-all", { feed: view.feed, upToId: newestId, since: since(view) });
   const reload = async () => { await loadFeeds(); if (!current) await loadList(); };
   await reload();

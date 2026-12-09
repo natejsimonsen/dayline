@@ -30,8 +30,12 @@ It tests, copies the code over SSH, rebuilds the container and serves it over
 HTTPS on your tailnet. The server needs Docker Compose, Tailscale and
 passwordless sudo (for `tailscale serve`).
 
-**There is no login.** Anyone on your LAN or tailnet can use it, so don't put it
-on the public internet. To limit it to Tailscale, change the port in
+To let anyone view your reader, add `TAILSCALE_MODE=funnel` to `.deploy.env`. The same
+address then works from anywhere through Tailscale Funnel: people on your tailnet get the
+full app, and everyone else gets a view-only copy (`public.go`).
+
+**There is no login.** Anyone on your LAN or tailnet can use it, so don't forward
+port 8090 to the internet. To limit it to Tailscale, change that port in
 `compose.yaml` to `127.0.0.1:8090:8090`.
 
 ## Homepage
@@ -57,6 +61,7 @@ There is no frontend build step: edit `web/` and restart.
 | `feeds.go` | Fetching, parsing, finding feeds, OPML |
 | `ai.go` | The About panel: who wrote it, and was it AI |
 | `api.go` | HTTP routes |
+| `public.go` | The view-only copy for people outside your tailnet |
 | `web/app.js` | The interface. The sky colors are at the top |
 | `web/sw.js` | Offline support |
 | `web/app.css` | Styles. Theme colors are at the top |

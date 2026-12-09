@@ -5,10 +5,13 @@ services:
     image: dayline:local
     build: .
     restart: unless-stopped
-    ports: ["8090:8090"]
+    ports:
+      - "8090:8090" # full control, for your own network
+      - "127.0.0.1:8092:8092" # for Tailscale only; see public.go
     volumes: ["data:/data"]
     environment:
       REFRESH_EVERY: 30m
+      FRONT_DOOR_ADDR: ":8092"
       OLLAMA_URL: ${OLLAMA_URL:-} # from .deploy.env; empty turns AI off
     labels:
       # Built here rather than pulled, so there is nothing for Watchtower to update.

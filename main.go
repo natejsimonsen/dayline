@@ -3,6 +3,7 @@
 //	main.go   startup and configuration
 //	store.go  SQLite: every query lives here
 //	feeds.go  fetching, parsing and discovering feeds
+//	public.go the view-only copy for people outside your tailnet
 //	ai.go     questions for a local AI model
 //	api.go    HTTP routes
 //	web/      the interface (plain HTML, CSS and JS, embedded in the binary)
@@ -69,7 +70,17 @@ func main() {
 		}
 	}()
 
-	srv := &http.Server{Addr: addr, Handler: Routes(store, feeds, ai), ReadHeaderTimeout: 10 * time.Second}
+	full := Routes(store, feeds, ai)
+	srv := &http.Server{Addr: addr, Handler: full, ReadHeaderTimeout: 10 * time.Second}
+	if door := os.Getenv("FRONT_DOOR_ADDR"); door != "" { // see public.go
+		front := &http.Server{Addr: door, Handler: FrontDoor(full, PublicRoutes(store)), ReadHeaderTimeout: 10 * time.Second}
+		defer front.Close()
+		go func() {
+			if err := front.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+				log.Fatal(err)
+			}
+		}()
+	}
 	go func() {
 		<-ctx.Done()
 		shut, cancel := context.WithTimeout(context.Background(), 5*time.Second)

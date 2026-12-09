@@ -205,3 +205,49 @@ func TestAI(t *testing.T) {
 		t.Fatalf("writer not cached: asked %d times", asked)
 	}
 }
+
+func TestStrangersCanOnlyRead(t *testing.T) {
+	store, feeds := setup(t)
+	id, _, _ := store.AddFeed("https://example.com/feed?key=SECRET", "F", "")
+	store.SaveItems(id, []Item{{GUID: "a", Title: "a", Content: "x", Published: time.Now().Unix()}}, time.Time{})
+	yes := true
+	store.SetState([]int64{1}, &yes, nil)
+	door := FrontDoor(Routes(store, feeds, NewAI(store, feeds, "", "")), PublicRoutes(store))
+	do := func(method, path string, header ...string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, strings.NewReader(`{"ids":[1],"saved":true}`))
+		for i := 0; i < len(header); i += 2 {
+			r.Header.Set(header[i], header[i+1])
+		}
+		w := httptest.NewRecorder()
+		door.ServeHTTP(w, r)
+		return w
+	}
+	for _, try := range []string{"POST /api/feeds", "PATCH /api/feeds/1", "DELETE /api/feeds/1", "POST /api/items/state",
+		"POST /api/read-all", "POST /api/refresh", "POST /api/items/1/full", "POST /api/items/1/writer", "POST /api/items/1/ai-check",
+		"GET /api/stats", "DELETE //api/feeds/1", "DELETE /api/../api/feeds/1"} {
+		method, path, _ := strings.Cut(try, " ")
+		if w := do(method, path); w.Code < 300 {
+			t.Errorf("stranger could %s: %d", try, w.Code)
+		}
+	}
+	if w := do("GET", "/feeds.opml"); w.Code != 404 {
+		t.Error("stranger could download feed addresses")
+	}
+	for _, path := range []string{"/", "/app.js", "/sw.js", "/api/feeds", "/api/items?view=unread", "/api/items/1"} {
+		w := do("GET", path)
+		body := w.Body.String()
+		if w.Code != 200 || w.Header().Get("X-Dayline-Public") == "" || strings.Contains(body, "SECRET") || strings.Contains(body, `"read":true`) {
+			t.Errorf("GET %s: %d %s", path, w.Code, body)
+		}
+	}
+	if feeds, _ := store.Feeds(); len(feeds) != 1 {
+		t.Fatal("a stranger deleted a feed")
+	}
+	me := []string{"Tailscale-User-Login", "me@example.com"}
+	if w := do("POST", "/api/items/state", me...); w.Code != 200 {
+		t.Error("owner locked out", w.Code)
+	}
+	if w := do("POST", "/api/items/state", append(me, "Tailscale-Funnel-Request", "?1")...); w.Code != 403 {
+		t.Error("a Funnel request was trusted", w.Code)
+	}
+}
