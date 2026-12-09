@@ -88,7 +88,7 @@ func Routes(store *Store, feeds *Feeds) http.Handler {
 			return nil, err
 		}
 		items, err := store.Items(ItemQuery{
-			View: q.Get("view"), FeedID: num("feed"), Search: q.Get("q"),
+			View: q.Get("view"), FeedID: num("feed"), Search: q.Get("q"), Since: num("since"),
 			BeforeTime: num("beforeTime"), BeforeID: num("beforeId"), Limit: pageSize,
 		})
 		return map[string]any{"items": items, "newestId": newest, "more": len(items) == pageSize}, err
@@ -120,11 +120,11 @@ func Routes(store *Store, feeds *Feeds) http.Handler {
 	})
 
 	api("POST /api/read-all", func(r *http.Request) (any, error) {
-		var in struct{ Feed, UpToID int64 }
+		var in struct{ Feed, UpToID, Since int64 }
 		if err := decode(r, &in); err != nil {
 			return nil, err
 		}
-		ids, err := store.MarkAllRead(in.Feed, in.UpToID)
+		ids, err := store.MarkAllRead(in.Feed, in.UpToID, in.Since)
 		return map[string]any{"ids": ids}, err
 	})
 

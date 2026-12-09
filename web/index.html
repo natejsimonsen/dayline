@@ -15,6 +15,7 @@
 </head>
 <body>
   <svg hidden>
+      <symbol id="i-all" viewBox="0 0 24 24"><path d="M12 3 2 8l10 5 10-5-10-5ZM2 13l10 5 10-5"/></symbol>
       <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 20.5S2.5 15 2.5 8.7A5.2 5.2 0 0 1 12 5.9a5.2 5.2 0 0 1 9.5 2.8C21.5 15 12 20.5 12 20.5Z"/></symbol>
       <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13.500a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.700M14 10.500a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></symbol>
       <symbol id="i-check" viewBox="0 0 24 24"><path d="m4 12.5 5.5 5.500L20 7"/></symbol>
@@ -29,6 +30,7 @@
   <nav id="side" aria-label="Dayline">
     <a class="icon" id="home" href="#/" data-view="unread" aria-label="Home" title="Home (1)"><svg><use href="#i-home"/></svg></a>
     <a class="icon" href="#/saved" data-view="saved" aria-label="Favorites" title="Favorites (2)"><svg><use href="#i-heart"/></svg></a>
+    <a class="icon" href="#/all" data-view="all" aria-label="All articles" title="All articles (3)"><svg><use href="#i-all"/></svg></a>
     <button class="icon" id="open-feeds" aria-label="Feeds" title="Feeds (a)"><svg><use href="#i-plus"/></svg></button>
     <button class="icon" id="do-theme"><svg><use href="#i-moon"/></svg></button>
   </nav>
@@ -47,6 +49,12 @@
 
     <main id="list-page">
       <span id="crumb"></span>
+      <nav id="ranges" aria-label="Published within" hidden>
+        <a href="#/all">All</a>
+        <a href="#/all/week">Week</a>
+        <a href="#/all/month">Month</a>
+        <a href="#/all/year">Year</a>
+      </nav>
       <div id="list"></div>
       <div id="sentinel"></div>
       <button id="do-read-all" hidden>Mark all read</button>
@@ -74,7 +82,6 @@
       </div>
       <div id="add-results" aria-live="polite"></div>
     </form>
-    <p id="all-link"><a href="#/all">All articles</a></p>
     <ul id="feed-list"></ul>
     <p class="hint" id="export"><a href="/feeds.opml" download>Download all feeds as OPML</a></p>
   </dialog>

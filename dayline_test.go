@@ -60,7 +60,7 @@ func TestAddDiscoversSanitizesAndKeepsReadState(t *testing.T) {
 		t.Fatalf("javascript: link should be dropped: %+v", all)
 	}
 
-	ids, err := store.MarkAllRead(0, 999)
+	ids, err := store.MarkAllRead(0, 999, 0)
 	if err != nil || len(ids) != 1 {
 		t.Fatalf("mark all: %v %v", ids, err)
 	}
@@ -112,6 +112,9 @@ func TestPagingAndState(t *testing.T) {
 	}
 	if found, _ := store.Items(ItemQuery{Search: "0%", Limit: 9}); len(found) != 1 {
 		t.Fatal("search should match % literally", found)
+	}
+	if recent, _ := store.Items(ItemQuery{Since: now - 1, Limit: 9}); len(recent) != 2 {
+		t.Fatal("since should leave out older items", recent)
 	}
 	yes := true
 	store.SetState([]int64{1}, nil, &yes)

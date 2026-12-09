@@ -179,6 +179,7 @@ type ItemQuery struct {
 	View   string // "unread", "saved", or anything else for all
 	FeedID int64  // 0 for every feed
 	Search string
+	Since  int64 // unix seconds; 0 for no limit
 	// Cursor: the last item of the previous page. Zero values start at the top.
 	BeforeTime, BeforeID int64
 	Limit                int
@@ -196,6 +197,9 @@ func (s *Store) Items(q ItemQuery) ([]Item, error) {
 	}
 	if q.FeedID != 0 {
 		where, args = append(where, "i.feed_id = ?"), append(args, q.FeedID)
+	}
+	if q.Since != 0 {
+		where, args = append(where, "i.published >= ?"), append(args, q.Since)
 	}
 	if q.Search != "" {
 		like := "%" + likeEscaper.Replace(q.Search) + "%"
@@ -270,10 +274,10 @@ func (s *Store) SetState(ids []int64, read, saved *bool) error {
 // MarkAllRead marks matching unread items up to a given id as read, and returns
 // their ids so the action can be undone. The id limit protects articles that
 // arrived after the list on screen was loaded.
-func (s *Store) MarkAllRead(feedID, upToID int64) ([]int64, error) {
+func (s *Store) MarkAllRead(feedID, upToID, since int64) ([]int64, error) {
 	rows, err := s.db.Query(`
 		UPDATE items SET read = 1
-		WHERE read = 0 AND id <= ? AND (? = 0 OR feed_id = ?) RETURNING id`, upToID, feedID, feedID)
+		WHERE read = 0 AND id <= ? AND published >= ? AND (? = 0 OR feed_id = ?) RETURNING id`, upToID, since, feedID, feedID)
 	if err != nil {
 		return nil, err
 	}

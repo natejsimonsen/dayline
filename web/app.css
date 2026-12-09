@@ -60,6 +60,10 @@ svg { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; s
 }
 #top { position: sticky; z-index: 2; top: 0; height: 0; view-transition-name: top; }
 #crumb { position: absolute; top: calc(27px + env(safe-area-inset-top)); left: 0; right: 60px; padding-left: 24px; color: var(--soft); pointer-events: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#ranges { position: absolute; top: calc(16px + env(safe-area-inset-top)); left: 12px; display: flex; }
+#ranges a { padding: 11px 12px; color: var(--soft); }
+#ranges a:hover, #ranges [aria-current] { color: var(--ink); }
+#ranges [aria-current] { font-weight: 650; }
 #list-tools, #article-tools { position: absolute; right: 14px; top: calc(14px + env(safe-area-inset-top)); display: flex; align-items: center; }
 #search { display: none; }
 .searching #search { display: block; }
@@ -109,7 +113,7 @@ button:disabled { opacity: .5; cursor: default; }
 .empty { padding-block: 48px; max-width: 34em; }
 .empty h2 { font-size: 30px; line-height: 1.15; font-weight: 800; letter-spacing: -.03em; margin-bottom: 10px; text-wrap: balance; }
 .empty p { color: var(--soft); margin-bottom: 24px; }
-.primary, .actions .primary { background: var(--ink); color: var(--bg); font-weight: 600; padding: 10px 18px; border-radius: 10px; }
+.primary, .actions .primary { display: inline-block; background: var(--ink); color: var(--bg); font-weight: 600; padding: 10px 18px; border-radius: 10px; }
 .actions .primary:hover { color: var(--bg); opacity: .9; }
 
 /* ---- reader */
@@ -163,9 +167,7 @@ kbd { font: 13px ui-monospace, Menlo, monospace; background: var(--raised); padd
 #add-results { font-size: 14px; }
 #add-results:not(:empty) { margin-top: 14px; }
 .error { color: var(--error); font-size: 14px; }
-#all-link { margin-top: 28px; }
-#all-link a { font-weight: 550; }
-#feed-list { list-style: none; margin: 6px 0 24px; }
+#feed-list { list-style: none; margin: 28px 0 24px; }
 #feed-list li { padding-block: 6px; }
 .feed-line { display: flex; gap: 14px; align-items: baseline; }
 .feed-line a { flex: 1; min-width: 0; font-weight: 550; }
@@ -189,6 +191,7 @@ body.dropping::after { content: "Drop to add feeds"; position: fixed; inset: 12p
   #side, #article-tools { background: color-mix(in srgb, var(--raised) 80%, transparent); }
   #list-page { padding-inline: 16px; padding-bottom: 110px; }
   #crumb { padding-left: 16px; }
+  #ranges { left: 4px; }
   #toast { bottom: calc(80px + env(safe-area-inset-bottom)); }
 }
 @media (max-width: 480px) {

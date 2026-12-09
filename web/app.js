@@ -86,7 +86,7 @@ function toast(text, action, run) {
 // ---- state
 
 let feeds = [];
-let view = { kind: "unread", feed: 0, q: "" };
+let view = { kind: "unread", feed: 0, range: "", q: "" }; // range only applies to All
 let items = [];
 let selected = -1;
 let more = false;
@@ -108,12 +108,13 @@ function showCount() {
 }
 
 function renderSide() {
-  for (const a of document.querySelectorAll("#side [data-view]")) {
-    const on = !view.feed && a.dataset.view === view.kind;
-    on ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current");
-  }
+  const mark = (a, on) => on ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current");
+  for (const a of document.querySelectorAll("#side [data-view]")) mark(a, !view.feed && a.dataset.view === view.kind);
   // Home needs no label; the others say where you are.
-  $("#crumb").textContent = view.feed ? feeds.find((f) => f.id === view.feed)?.title ?? "" : { unread: "", saved: "Favorites", all: "All articles" }[view.kind];
+  $("#crumb").textContent = view.feed ? feeds.find((f) => f.id === view.feed)?.title ?? "" : { unread: "", saved: "Favorites", all: "" }[view.kind];
+  const all = view.kind === "all" && !view.feed;
+  $("#ranges").hidden = !all;
+  for (const a of document.querySelectorAll("#ranges a")) mark(a, all && a.hash === viewHash());
 }
 
 // item.saved is what the interface calls a favorite.
@@ -164,7 +165,10 @@ async function loadMore() {
 }
 
 // Searching from Unread looks through everything.
-const listParams = () => new URLSearchParams({ view: view.q && view.kind === "unread" ? "all" : view.kind, feed: view.feed, q: view.q });
+const listParams = () => new URLSearchParams({ view: view.q && view.kind === "unread" ? "all" : view.kind, feed: view.feed, since: since(), q: view.q });
+
+const DAYS = { week: 7, month: 30, year: 365 };
+const since = () => view.range ? Math.floor(now() - DAYS[view.range] * 86400) : 0;
 
 function dayName(unix) {
   const d = new Date(unix * 1000);
@@ -235,7 +239,9 @@ function emptyState() {
   }
   if (view.q) return box("No matches", `Nothing in your articles mentions “${view.q}”.`);
   if (view.kind === "saved") return box("No favorites yet", "Press Like while reading an article and it stays here.");
-  if (view.kind === "unread") return box("You're caught up", "New articles appear here as your feeds publish them.");
+  if (view.kind === "unread") return box("You're caught up", "New articles appear here as your feeds publish them.",
+    el("a", { className: "primary", href: "#/all", textContent: "See all articles" }));
+  if (view.range) return box(`Nothing this past ${view.range}`, "Try a longer stretch.");
   return box("No articles yet", "They'll appear after the next refresh.");
 }
 
@@ -379,7 +385,7 @@ function openFeeds() {
 }
 
 function renderFeeds() {
-  $("#export").hidden = $("#all-link").hidden = !feeds.length;
+  $("#export").hidden = !feeds.length;
   $("#feed-list").replaceChildren(...feeds.map((feed) => {
     const li = el("li");
     const edit = el("button", { textContent: "Edit", ariaLabel: "Edit " + feed.title, onclick: () => li.querySelector(".feed-edit") ? renderFeeds() : editFeed(feed, li) });
@@ -460,7 +466,6 @@ $("#links").onkeydown = (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKe
 $("#pick").onclick = () => $("#file").click();
 $("#file").onchange = (e) => { addFile(e.target.files[0]); e.target.value = ""; };
 $("#open-feeds").onclick = openFeeds;
-$("#all-link a").onclick = () => $("#feeds").close();
 
 for (const dialog of document.querySelectorAll("dialog")) {
   dialog.querySelector("[data-close]").onclick = () => dialog.close();
@@ -492,14 +497,14 @@ addEventListener("drop", (e) => {
   else if (link) { openFeeds(); addFeeds(link); }
 });
 
-// ---- routing: #/ #/all #/saved #/feed/3 #/item/12
+// ---- routing: #/ #/all #/all/week #/saved #/feed/3 #/item/12
 
 function route() {
   const [, name = "", id] = location.hash.split("/");
-  return { item: name === "item" ? Number(id) : 0, feed: name === "feed" ? Number(id) : 0, kind: ["all", "saved"].includes(name) ? name : name === "feed" ? "all" : "unread" };
+  return { item: name === "item" ? Number(id) : 0, feed: name === "feed" ? Number(id) : 0, range: name === "all" && id in DAYS ? id : "", kind: ["all", "saved"].includes(name) ? name : name === "feed" ? "all" : "unread" };
 }
 
-const viewHash = () => view.feed ? "#/feed/" + view.feed : view.kind === "unread" ? "#/" : "#/" + view.kind;
+const viewHash = () => view.feed ? "#/feed/" + view.feed : view.kind === "unread" ? "#/" : "#/" + view.kind + (view.range && "/" + view.range);
 
 const go = attempt(async () => {
   const r = route();
@@ -508,11 +513,11 @@ const go = attempt(async () => {
     return openArticle(r.item);
   }
   const back = !$("#reader").hidden; // returning from an article
-  const sameView = r.kind === view.kind && r.feed === view.feed;
+  const sameView = r.kind === view.kind && r.feed === view.feed && r.range === view.range;
   current = null;
   cameFromList = false;
   setSky(now());
-  if (!sameView) { view = { kind: r.kind, feed: r.feed, q: "" }; hideSearch(); }
+  if (!sameView) { view = { kind: r.kind, feed: r.feed, range: r.range, q: "" }; hideSearch(); }
   renderSide();
   const show = () => {
     $("#reader").hidden = true;
@@ -549,7 +554,7 @@ const refresh = attempt(async () => {
 
 const markAllRead = attempt(async () => {
   if ($("#do-read-all").hidden || current) return;
-  const { ids } = await api("POST", "/read-all", { feed: view.feed, upToId: newestId });
+  const { ids } = await api("POST", "/read-all", { feed: view.feed, upToId: newestId, since: since() });
   const reload = async () => { await loadFeeds(); if (!current) await loadList(); };
   await reload();
   scrollTo(0, 0);
