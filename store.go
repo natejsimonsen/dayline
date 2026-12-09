@@ -286,7 +286,7 @@ func (s *Store) SaveItems(ctx context.Context, feedID int64, items []Item, readB
 }
 
 type ItemQuery struct {
-	View   string // "unread", "saved", or anything else for all
+	View   string // "unread", "saved", "reading" (started but not finished), or anything else for all
 	FeedID int64  // 0 for every feed
 	Search string
 	Since  int64 // unix seconds; 0 for no limit
@@ -299,7 +299,11 @@ var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
 func (s *Store) Items(ctx context.Context, q ItemQuery) ([]Item, error) {
 	where, args := []string{"1"}, []any{labelAbove}
+	order := "i.published DESC, i.id DESC"
 	switch q.View {
+	case "reading":
+		where = append(where, "p.percent BETWEEN 2 AND 97")
+		order = "p.at DESC"
 	case "unread":
 		where = append(where, "i.read = 0")
 	case "saved":
@@ -321,10 +325,12 @@ func (s *Store) Items(ctx context.Context, q ItemQuery) ([]Item, error) {
 		args = append(args, q.BeforeTime, q.BeforeID)
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT i.id, i.feed_id, f.title, i.url, i.title, i.published, i.read, i.saved, COALESCE(c.score, 0) > ?
+		SELECT i.id, i.feed_id, f.title, i.url, i.title, i.published, i.read, i.saved, COALESCE(c.score, 0) > ?,
+		       COALESCE(p.block, 0), COALESCE(p.percent, 0), COALESCE(p.at, 0)
 		FROM items i JOIN feeds f ON f.id = i.feed_id LEFT JOIN ai_checks c ON c.item_id = i.id
+		LEFT JOIN progress p ON p.item_id = i.id
 		WHERE `+strings.Join(where, " AND ")+`
-		ORDER BY i.published DESC, i.id DESC LIMIT ?`, append(args, q.Limit)...)
+		ORDER BY `+order+` LIMIT ?`, append(args, q.Limit)...)
 	if err != nil {
 		return nil, err
 	}
@@ -332,8 +338,12 @@ func (s *Store) Items(ctx context.Context, q ItemQuery) ([]Item, error) {
 	items := []Item{}
 	for rows.Next() {
 		var it Item
-		if err := rows.Scan(&it.ID, &it.FeedID, &it.FeedTitle, &it.URL, &it.Title, &it.Published, &it.Read, &it.Saved, &it.LooksAI); err != nil {
+		var p Progress
+		if err := rows.Scan(&it.ID, &it.FeedID, &it.FeedTitle, &it.URL, &it.Title, &it.Published, &it.Read, &it.Saved, &it.LooksAI, &p.Block, &p.Percent, &p.At); err != nil {
 			return nil, err
+		}
+		if p.At > 0 {
+			it.Progress = &p
 		}
 		items = append(items, it)
 	}

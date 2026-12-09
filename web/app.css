@@ -68,7 +68,8 @@ svg { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; s
 #search input:focus { box-shadow: 0 0 0 2px var(--sky); }
 
 .ai-label { display: inline-block; padding: 1px 7px; border-radius: 6px; font-size: 12px; line-height: 18px; font-weight: 650; letter-spacing: .02em; vertical-align: 2px; color: var(--ink); background: color-mix(in srgb, var(--ink) 15%, transparent); }
-#percent { position: fixed; z-index: 2; right: calc(14px + env(safe-area-inset-right)); bottom: calc(14px + env(safe-area-inset-bottom)); padding: 4px 9px; border-radius: 12px; font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; color: var(--soft); background: color-mix(in srgb, var(--bg) 78%, transparent); pointer-events: none; }
+#percent { position: fixed; z-index: 2; right: calc(14px + env(safe-area-inset-right)); bottom: calc(14px + env(safe-area-inset-bottom)); padding: 7px 12px; border-radius: 16px; font-size: 14px; line-height: 18px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ink); background: color-mix(in srgb, var(--raised) 88%, transparent); pointer-events: none; }
+#progress { position: fixed; z-index: 4; inset: 0 0 auto; height: 3px; background: var(--ink); transform: scaleX(var(--read, 0)); transform-origin: left; pointer-events: none; }
 #do-like svg { transition: fill .2s, color .2s; }
 #do-like[aria-pressed="true"] svg, .row .source svg { color: var(--heart); fill: currentColor; }
 #do-like[aria-pressed="true"] svg { animation: beat .45s cubic-bezier(.2, 1.6, .4, 1); }
@@ -105,6 +106,17 @@ button:disabled { opacity: .5; cursor: default; }
   .row:hover::before { width: 11px; opacity: 1; }
   .row:hover .title { transform: translateX(5px); }
 }
+/* Articles you've started. The bar on the left fills as you read. */
+#continue { margin-bottom: 34px; }
+#continue h2 { padding-left: 24px; margin-bottom: 5px; font-size: 14px; font-weight: 500; color: var(--soft); }
+.resume { position: relative; display: flex; align-items: center; padding-left: 24px; }
+.resume::before { content: ""; position: absolute; left: 0; top: 7px; bottom: 7px; width: 4px; border-radius: 4px; background: linear-gradient(var(--ink) var(--done), var(--faint) var(--done)); }
+.resume a { flex: 1; min-width: 0; padding-block: 7px; }
+.resume .title { display: block; font-size: 17px; line-height: 1.35; font-weight: 550; letter-spacing: -.012em; }
+.resume .source { color: var(--soft); font-size: 14px; }
+.resume .icon { margin-right: -14px; }
+.resume .icon svg { width: 16px; height: 16px; }
+.resume a:hover .title { text-decoration: underline; text-decoration-color: var(--color); text-decoration-thickness: 2px; text-underline-offset: 3px; }
 #do-read-all { display: block; margin: 0 auto; padding: 10px 16px; color: var(--soft); }
 #do-read-all:hover { color: var(--ink); }
 #sentinel { height: 30px; }
@@ -221,7 +233,7 @@ body.dropping::after { content: "Drop to add feeds"; position: fixed; inset: 12p
 @media (max-width: 480px) {
   .row { grid-template-columns: 1fr; }
   .row .source { max-width: none; font-size: 13.5px; }
-  .day, .row { padding-left: 18px; }
+  .day, .row, .resume, #continue h2 { padding-left: 18px; }
   #r-body { font-size: 18px; }
 }
 @media (prefers-reduced-motion: reduce) {

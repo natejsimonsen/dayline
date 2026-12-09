@@ -42,7 +42,7 @@ func PublicRoutes(store *Store) http.Handler {
 		}
 		page, err := listItems(store, r, view)
 		for i := range page.Items {
-			page.Items[i].Read = false
+			page.Items[i].Read, page.Items[i].Progress = false, nil
 			page.Items[i].LooksAI = false // a guess; not something to say about people in public
 		}
 		return page, err

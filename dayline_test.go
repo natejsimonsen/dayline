@@ -340,9 +340,25 @@ func TestProgress(t *testing.T) {
 	if it.Progress == nil || it.Progress.Block != 12.5 || it.Progress.Percent != 40 || it.Read {
 		t.Fatalf("%+v %+v", it, it.Progress)
 	}
-	w := httptest.NewRecorder()
-	PublicRoutes(store).ServeHTTP(w, httptest.NewRequest("GET", "/api/items/1", nil))
-	if strings.Contains(w.Body.String(), "progress") {
-		t.Error("progress is public")
+	reading := func() int {
+		items, err := store.Items(t.Context(), ItemQuery{View: "reading", Limit: 9})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(items)
+	}
+	if reading() != 1 {
+		t.Error("a half-read article should be listed")
+	}
+	for _, path := range []string{"/api/items/1", "/api/items", "/api/items?view=reading"} {
+		w := httptest.NewRecorder()
+		PublicRoutes(store).ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if w.Code != 200 || strings.Contains(w.Body.String(), "progress") {
+			t.Error("progress is public at", path)
+		}
+	}
+	save(`{"ids":[1],"progress":{"block":50,"percent":100,"at":3000}}`)
+	if reading() != 0 {
+		t.Error("a finished article should not be listed")
 	}
 }

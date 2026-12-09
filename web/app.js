@@ -201,7 +201,7 @@ async function loadList() {
   items.forEach(withWaiting);
   selected = -1;
   renderList();
-  saveForOffline();
+  attempt(loadContinue)().then(saveForOffline);
 }
 
 async function loadMore() {
@@ -278,7 +278,8 @@ function updateRow(id) {
   if (!row || !item) return;
   row.classList.toggle("read", item.read);
   row.querySelector(".title").textContent = item.title;
-  row.querySelector(".source").textContent = item.feedTitle;
+  const percent = percentOf(item);
+  row.querySelector(".source").textContent = (percent ? percent + "% read, " : "") + item.feedTitle;
   if (item.saved) row.querySelector(".source").append(icon("heart"));
   row.querySelector(".title").append(...aiLabel(item));
 }
@@ -316,13 +317,50 @@ async function saveForOffline() {
   if (saving || offline || !navigator.serviceWorker?.controller) return;
   saving = true;
   try {
-    const lists = ["unread", "saved", "all"].map((kind) => listParams({ kind, feed: 0, range: "", q: "" }));
+    const lists = ["unread", "saved", "all", "reading"].map((kind) => listParams({ kind, feed: 0, range: "", q: "" }));
     for (const path of ["/api/feeds", ...lists.map((l) => "/api/items?" + l)]) await fetch(path);
-    for (const item of items.slice(0, 40)) {
+    for (const item of [...resumes.slice(0, 3), ...items.slice(0, 40)]) {
       const path = "/api/items/" + item.id;
       if (!(await caches.match(path))) await fetch(path);
     }
   } catch {} finally { saving = false; }
+}
+
+// ---- continue reading
+
+let resumes = [];
+
+async function loadContinue() {
+  const wanted = view.kind === "unread" && !view.q && !publicView;
+  resumes = wanted ? (await api("GET", "/items?" + listParams({ kind: "reading", feed: 0, range: "", q: "" }))).items : [];
+  renderContinue();
+}
+
+function renderContinue() {
+  // Places this browser knows about may be newer than the server's.
+  const shown = publicView || view.kind !== "unread" || view.q ? [] : resumes.filter((item) => percentOf(withWaiting(item))).slice(0, 3);
+  const box = $("#continue");
+  box.hidden = !shown.length;
+  box.replaceChildren(el("h2", { id: "continue-title", textContent: "Continue reading" }), ...shown.map((item) => {
+    const percent = percentOf(item);
+    const row = el("div", { className: "resume" },
+      el("a", { href: "#/item/" + item.id },
+        el("span", { className: "title", textContent: item.title }),
+        el("span", { className: "source", textContent: `${percent}% read, ${item.feedTitle}` })),
+      el("button", { className: "icon", title: "Remove from Continue reading", ariaLabel: "Remove from Continue reading", onclick: () => finish(item) }, icon("close")));
+    row.style.setProperty("--color", sky(item.published));
+    row.style.setProperty("--done", percent + "%");
+    return row;
+  }));
+}
+
+// Counts an article as read to the end.
+function finish(item) {
+  place = { id: item.id, progress: { block: 0, percent: 100, at: Date.now() } };
+  rememberPlace();
+  sendPlace();
+  renderContinue();
+  updateRow(item.id);
 }
 
 // ---- reader
@@ -468,6 +506,7 @@ function showPercent() {
   const percent = percentRead();
   $("#percent").hidden = percent === null;
   $("#percent").textContent = percent + "%";
+  $("#progress").style.setProperty("--read", (percent ?? 0) / 100);
 }
 
 function notePlace() {
@@ -479,12 +518,16 @@ function notePlace() {
   const within = box?.height ? Math.max(0, Math.min(1, (TOP - box.top) / box.height)) : 0;
   const progress = { block: i < 0 ? blocks.length : i + within, percent, at: Date.now() };
   place = { id: current.id, progress };
+  rememberPlace();
+  placeTimer ??= setTimeout(sendPlace, 1500);
+}
+
+function rememberPlace() {
   // Kept in this browser right away, which covers reloads; sent to the server a moment later.
   const places = savedPlaces();
-  places.delete(current.id); // so it goes to the back of the line
-  places.set(current.id, progress);
+  places.delete(place.id); // so it goes to the back of the line
+  places.set(place.id, place.progress);
   remember.set("places", JSON.stringify([...places].slice(-200)));
-  placeTimer ??= setTimeout(sendPlace, 1500);
 }
 
 function savedPlaces() {
@@ -498,16 +541,26 @@ function sendPlace() {
   const { id, progress } = place;
   place = null;
   // keepalive lets this finish even if the page is closing
-  fetch("/api/items/state", { method: "POST", keepalive: true, body: JSON.stringify({ ids: [id], progress }) })
+  return fetch("/api/items/state", { method: "POST", keepalive: true, body: JSON.stringify({ ids: [id], progress }) })
     .catch(() => keepForLater(id, { progress }));
+}
+
+// Your latest place in an article, from this browser or the server.
+function lastPlace(item) {
+  const here = savedPlaces().get(item.id);
+  return (here?.at ?? 0) > (item.progress?.at ?? 0) ? here : item.progress;
+}
+
+// How far through an article you are, or 0 if you haven't really started or have finished.
+function percentOf(item) {
+  const percent = publicView ? 0 : lastPlace(item)?.percent ?? 0;
+  return percent >= 2 && percent <= 97 ? percent : 0;
 }
 
 // Scrolls to where you left off, until you scroll yourself.
 function findPlace() {
   if (moved || !current) return;
-  const here = savedPlaces().get(current.id);
-  const there = current.progress;
-  const last = (here?.at ?? 0) > (there?.at ?? 0) ? here : there;
+  const last = lastPlace(current);
   if (!last || last.percent >= 98) return; // finished, so start over
   const block = $("#r-body").querySelectorAll(BLOCKS)[Math.floor(last.block)];
   if (!block) return scrollTo(0, last.percent / 100 * (document.documentElement.scrollHeight - innerHeight));
@@ -748,7 +801,8 @@ function route() {
 const viewHash = () => view.feed ? "#/feed/" + view.feed : view.kind === "unread" ? "#/" : "#/" + view.kind + (view.range && "/" + view.range);
 
 const go = attempt(async () => {
-  sendPlace();
+  const sent = sendPlace();
+  const left = current?.id;
   const r = route();
   if (r.item) {
     if (!$("#list-page").hidden && items.length) cameFromList = true;
@@ -761,7 +815,7 @@ const go = attempt(async () => {
   if (updated) return location.reload(); // a new version is ready
   cameFromList = false;
   setSky(now());
-  if (!sameView) { view = { kind: r.kind, feed: r.feed, range: r.range, q: "" }; hideSearch(); }
+  if (!sameView) { $("#continue").hidden = true; view = { kind: r.kind, feed: r.feed, range: r.range, q: "" }; hideSearch(); }
   renderSide();
   const show = () => {
     $("#reader").hidden = true;
@@ -771,6 +825,10 @@ const go = attempt(async () => {
     if (back && sameView && items.length) scrollTo(0, listScroll);
   };
   back && document.startViewTransition ? document.startViewTransition(show) : show();
+  if (back && sameView) {
+    updateRow(left);
+    Promise.resolve(sent).then(attempt(loadContinue));
+  }
   // Coming back keeps the list as you left it; anything else reloads.
   if (!(back && sameView && items.length)) {
     if (!sameView) { items = []; $("#list").replaceChildren(); }
