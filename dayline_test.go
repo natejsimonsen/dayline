@@ -1,0 +1,159 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// site is a fake blog: an HTML home page that advertises a feed.
+func site(t *testing.T) *httptest.Server {
+	date := time.Now().Add(-time.Hour).Format(time.RFC1123Z)
+	old := time.Now().AddDate(-1, 0, 0).Format(time.RFC1123Z)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/{$}", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `<html><head><link rel="alternate" type="application/rss+xml" href="posts.xml"></head></html>`)
+	})
+	mux.HandleFunc("/posts.xml", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `<rss version="2.0"><channel><title>Blog &amp;amp; Co</title><link>https://example.com</link>
+			<item><guid>1</guid><title>New post</title><link>https://example.com/1</link><pubDate>%s</pubDate>
+			<description><![CDATA[<p>Hi</p><script>alert(1)</script><img src="x" onerror="alert(1)">]]></description></item>
+			<item><guid>2</guid><title>Old post</title><link>javascript:alert(1)</link><pubDate>%s</pubDate></item>
+			</channel></rss>`, date, old)
+	})
+	s := httptest.NewServer(mux)
+	t.Cleanup(s.Close)
+	return s
+}
+
+func setup(t *testing.T) (*Store, *Feeds) {
+	store, err := OpenStore(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	return store, NewFeeds(store, true)
+}
+
+func TestAddDiscoversSanitizesAndKeepsReadState(t *testing.T) {
+	store, feeds := setup(t)
+	res, err := feeds.Add(t.Context(), "some words, then "+site(t).URL+"/")
+	if err != nil || len(res) != 1 || res[0].Error != "" || res[0].Title != "Blog & Co" || !res[0].New {
+		t.Fatalf("add: %+v %v", res, err)
+	}
+	unread, err := store.Items(ItemQuery{View: "unread", Limit: 10})
+	if err != nil || len(unread) != 1 || unread[0].Title != "New post" {
+		t.Fatalf("only the recent post should be unread: %+v %v", unread, err)
+	}
+	it, err := store.Item(unread[0].ID)
+	if err != nil || !strings.Contains(it.Content, "Hi") || strings.Contains(it.Content, "alert") {
+		t.Fatalf("content not sanitized: %q %v", it.Content, err)
+	}
+	all, _ := store.Items(ItemQuery{Limit: 10})
+	if len(all) != 2 || all[1].URL != "" {
+		t.Fatalf("javascript: link should be dropped: %+v", all)
+	}
+
+	ids, err := store.MarkAllRead(0, 999)
+	if err != nil || len(ids) != 1 {
+		t.Fatalf("mark all: %v %v", ids, err)
+	}
+	if n := feeds.RefreshAll(t.Context()); n != 0 {
+		t.Fatalf("refresh re-added %d items", n)
+	}
+	if unread, _ = store.Items(ItemQuery{View: "unread", Limit: 10}); len(unread) != 0 {
+		t.Fatal("refresh made read items unread")
+	}
+}
+
+func TestPrivateAddressesAreRefused(t *testing.T) {
+	store, _ := setup(t)
+	res, _ := NewFeeds(store, false).Add(t.Context(), site(t).URL)
+	if len(res) != 1 || !strings.Contains(res[0].Error, "private network") {
+		t.Fatalf("got %+v", res)
+	}
+}
+
+func TestOPMLRoundTrip(t *testing.T) {
+	_, feeds := setup(t)
+	var buf bytes.Buffer
+	writeOPML(&buf, []Feed{{Title: "A & B", URL: site(t).URL + "/posts.xml"}})
+	nested := strings.Replace(buf.String(), "<body>", `<body><outline text="Folder">`, 1)
+	nested = strings.Replace(nested, "</body>", `</outline></body>`, 1)
+	res, err := feeds.Add(t.Context(), nested)
+	if err != nil || len(res) != 1 || res[0].Title != "A & B" || !res[0].New {
+		t.Fatalf("%+v %v", res, err)
+	}
+}
+
+func TestPagingAndState(t *testing.T) {
+	store, _ := setup(t)
+	id, _, _ := store.AddFeed("https://example.com/f", "F", "")
+	now := time.Now().Unix()
+	store.SaveItems(id, []Item{{GUID: "a", Title: "100% a", Published: now}, {GUID: "b", Title: "b", Published: now}, {GUID: "c", Title: "c", Published: now - 5}}, time.Time{})
+	var titles string
+	var q = ItemQuery{Limit: 1}
+	for range 3 {
+		page, err := store.Items(q)
+		if err != nil || len(page) != 1 {
+			t.Fatal(page, err)
+		}
+		titles += page[0].Title + ","
+		q.BeforeTime, q.BeforeID = page[0].Published, page[0].ID
+	}
+	if titles != "b,100% a,c," {
+		t.Fatal(titles)
+	}
+	if found, _ := store.Items(ItemQuery{Search: "0%", Limit: 9}); len(found) != 1 {
+		t.Fatal("search should match % literally", found)
+	}
+	yes := true
+	store.SetState([]int64{1}, nil, &yes)
+	if it, _ := store.Item(1); !it.Saved || it.Read {
+		t.Fatalf("%+v", it)
+	}
+	store.DeleteFeed(id)
+	if left, _ := store.Items(ItemQuery{Limit: 9}); len(left) != 0 {
+		t.Fatal("items should go with their feed")
+	}
+}
+
+func TestAPI(t *testing.T) {
+	store, feeds := setup(t)
+	h := Routes(store, feeds)
+	do := func(method, path, body string, header ...string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		for i := 0; i < len(header); i += 2 {
+			r.Header.Set(header[i], header[i+1])
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	if w := do("POST", "/api/feeds", site(t).URL, "Sec-Fetch-Site", "cross-site"); w.Code != 403 {
+		t.Fatal("cross-site write allowed:", w.Code)
+	}
+	if w := do("POST", "/api/feeds", "nothing here"); w.Code != 422 {
+		t.Fatal(w.Code)
+	}
+	if w := do("POST", "/api/feeds", site(t).URL); w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
+	}
+	var list struct{ Items []Item }
+	json.Unmarshal(do("GET", "/api/items?view=unread", "").Body.Bytes(), &list)
+	if len(list.Items) != 1 {
+		t.Fatalf("%+v", list)
+	}
+	if w := do("GET", "/api/items/12345", ""); w.Code != 404 {
+		t.Fatal(w.Code)
+	}
+	if w := do("GET", "/", ""); w.Code != 200 || !strings.Contains(w.Body.String(), "Dayline") {
+		t.Fatal(w.Code)
+	}
+}

@@ -1,0 +1,186 @@
+package main
+
+import (
+	"database/sql"
+	"embed"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"log"
+	"net/http"
+	"strconv"
+	"strings"
+)
+
+//go:embed web
+var webFiles embed.FS
+
+const pageSize = 60
+
+// userError is a failure worth showing to the person, as opposed to a bug.
+type userError struct{ error }
+
+func Routes(store *Store, feeds *Feeds) http.Handler {
+	mux := http.NewServeMux()
+
+	// api registers a handler whose result is sent as JSON.
+	api := func(pattern string, fn func(r *http.Request) (any, error)) {
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+			out, err := fn(r)
+			status := http.StatusOK
+			var ue userError
+			switch {
+			case errors.As(err, &ue):
+				status, out = http.StatusUnprocessableEntity, map[string]string{"error": err.Error()}
+			case errors.Is(err, sql.ErrNoRows):
+				status, out = http.StatusNotFound, map[string]string{"error": "That no longer exists"}
+			case err != nil:
+				log.Printf("%s %s: %v", r.Method, r.URL.Path, err)
+				status, out = http.StatusInternalServerError, map[string]string{"error": "Something broke on the server"}
+			case out == nil:
+				out = map[string]bool{"ok": true}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(status)
+			json.NewEncoder(w).Encode(out)
+		})
+	}
+
+	api("GET /api/feeds", func(r *http.Request) (any, error) { return store.Feeds() })
+
+	// Body: links or OPML, as plain text.
+	api("POST /api/feeds", func(r *http.Request) (any, error) {
+		text, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, userError{errors.New("that file is too large")}
+		}
+		results, err := feeds.Add(r.Context(), string(text))
+		if err != nil {
+			return nil, userError{err}
+		}
+		return results, nil
+	})
+
+	api("PATCH /api/feeds/{id}", func(r *http.Request) (any, error) {
+		var in struct{ Title string }
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		if in.Title = strings.TrimSpace(in.Title); in.Title == "" {
+			return nil, userError{errors.New("a feed needs a name")}
+		}
+		return nil, store.RenameFeed(pathID(r), in.Title)
+	})
+
+	api("DELETE /api/feeds/{id}", func(r *http.Request) (any, error) { return nil, store.DeleteFeed(pathID(r)) })
+
+	api("GET /api/items", func(r *http.Request) (any, error) {
+		q := r.URL.Query()
+		num := func(key string) int64 { n, _ := strconv.ParseInt(q.Get(key), 10, 64); return n }
+		newest, err := store.NewestID()
+		if err != nil {
+			return nil, err
+		}
+		items, err := store.Items(ItemQuery{
+			View: q.Get("view"), FeedID: num("feed"), Search: q.Get("q"),
+			BeforeTime: num("beforeTime"), BeforeID: num("beforeId"), Limit: pageSize,
+		})
+		return map[string]any{"items": items, "newestId": newest, "more": len(items) == pageSize}, err
+	})
+
+	api("GET /api/items/{id}", func(r *http.Request) (any, error) { return store.Item(pathID(r)) })
+
+	api("POST /api/items/{id}/full", func(r *http.Request) (any, error) {
+		it, err := store.Item(pathID(r))
+		if err != nil {
+			return nil, err
+		}
+		html, err := feeds.FullText(r.Context(), it)
+		if err != nil {
+			return nil, userError{err}
+		}
+		return map[string]string{"full": html}, nil
+	})
+
+	api("POST /api/items/state", func(r *http.Request) (any, error) {
+		var in struct {
+			IDs         []int64
+			Read, Saved *bool
+		}
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		return nil, store.SetState(in.IDs, in.Read, in.Saved)
+	})
+
+	api("POST /api/read-all", func(r *http.Request) (any, error) {
+		var in struct{ Feed, UpToID int64 }
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		ids, err := store.MarkAllRead(in.Feed, in.UpToID)
+		return map[string]any{"ids": ids}, err
+	})
+
+	api("POST /api/refresh", func(r *http.Request) (any, error) {
+		return map[string]int{"added": feeds.RefreshAll(r.Context())}, nil
+	})
+
+	mux.HandleFunc("GET /feeds.opml", func(w http.ResponseWriter, r *http.Request) {
+		list, err := store.Feeds()
+		if err != nil {
+			http.Error(w, "Something broke on the server", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/x-opml")
+		w.Header().Set("Content-Disposition", `attachment; filename="dayline-feeds.opml"`)
+		writeOPML(w, list)
+	})
+
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") })
+
+	web, err := fs.Sub(webFiles, "web")
+	if err != nil {
+		panic(err)
+	}
+	static := http.FileServerFS(web)
+	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+		cache := "no-cache"
+		if strings.HasPrefix(r.URL.Path, "/fonts/") {
+			cache = "public, max-age=31536000, immutable"
+		}
+		w.Header().Set("Cache-Control", cache)
+		static.ServeHTTP(w, r)
+	})
+
+	// There is no login, so refuse writes that other websites try to make
+	// through your browser.
+	return secure(http.NewCrossOriginProtection().Handler(mux))
+}
+
+func secure(next http.Handler) http.Handler {
+	const csp = "default-src 'self'; img-src * data:; media-src *; frame-src https://www.youtube-nocookie.com; " +
+		"object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", csp)
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("X-Content-Type-Options", "nosniff")
+		next.ServeHTTP(w, r)
+	})
+}
+
+func pathID(r *http.Request) int64 {
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	return id
+}
+
+func decode(r *http.Request, v any) error {
+	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
+		return userError{errors.New("that request isn't valid JSON")}
+	}
+	return nil
+}

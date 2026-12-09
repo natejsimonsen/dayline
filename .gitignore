@@ -1,0 +1,6 @@
+.deploy.env
+*.db
+*.db-shm
+*.db-wal
+/dayline
+.DS_Store

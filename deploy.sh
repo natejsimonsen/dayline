@@ -1,0 +1,12 @@
+#!/bin/sh
+# Test, copy to the server, rebuild the container there, and wait until healthy.
+# The server's address goes in .deploy.env (see .deploy.env.example).
+set -eu
+cd "$(dirname "$0")"
+. ./.deploy.env
+: "${HOST:?set HOST in .deploy.env}"
+
+go test ./...
+rsync -az --delete --exclude .git --exclude .deploy.env --exclude '*.db*' ./ "$HOST:dayline/"
+# shellcheck disable=SC2029
+ssh "$HOST" "cd dayline && docker compose up -d --build --wait && tailscale serve --bg --https=${TAILSCALE_PORT:-8443} http://127.0.0.1:8090"

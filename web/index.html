@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#171a2c" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f1f3fa" media="(prefers-color-scheme: light)">
+  <title>Dayline</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon.png">
+  <link rel="manifest" href="/manifest.json" crossorigin="use-credentials">
+  <link rel="preload" href="/fonts/schibsted-grotesk-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <div id="glow" aria-hidden="true"></div>
+
+  <div id="list-page">
+    <header>
+      <a class="wordmark" href="#/">Dayline</a>
+      <nav aria-label="Views">
+        <a href="#/" data-view="unread">Unread <span id="count"></span></a>
+        <a href="#/all" data-view="all">All</a>
+        <a href="#/saved" data-view="saved">Saved</a>
+        <button id="open-feeds">Feeds</button>
+      </nav>
+    </header>
+    <main>
+      <div id="subhead">
+        <h1 id="heading" hidden></h1>
+        <form id="search" role="search" hidden>
+          <input type="search" name="q" placeholder="Search articles" aria-label="Search articles" autocomplete="off">
+        </form>
+        <div class="actions">
+          <button id="do-search">Search</button>
+          <button id="do-refresh">Refresh</button>
+          <button id="do-read-all">Mark all read</button>
+        </div>
+      </div>
+      <div id="list"></div>
+      <div id="sentinel"></div>
+    </main>
+  </div>
+
+  <div id="reader" hidden>
+    <article>
+      <p class="meta"><a id="r-feed"></a><time id="r-time"></time><span id="r-author"></span></p>
+      <h1 id="r-title" tabindex="-1"></h1>
+      <div id="r-media"></div>
+      <div id="r-body"></div>
+    </article>
+    <div class="toolbar" role="toolbar" aria-label="Article">
+      <button data-do="back">Back</button>
+      <button data-do="save">Save</button>
+      <button data-do="full">Full text</button>
+      <a data-do="original" target="_blank" rel="noopener noreferrer">Original</a>
+      <button data-do="next">Next</button>
+    </div>
+  </div>
+
+  <dialog id="feeds" aria-labelledby="feeds-title">
+    <div class="dialog-head"><h2 id="feeds-title">Feeds</h2><button data-close>Close</button></div>
+    <form id="add">
+      <label for="links">Paste links to sites or feeds</label>
+      <textarea id="links" rows="3" spellcheck="false" autocapitalize="off" placeholder="example.com&#10;another.blog/rss.xml"></textarea>
+      <div class="actions">
+        <button class="primary" id="add-submit">Add feeds</button>
+        <button type="button" id="pick">Upload a file</button>
+        <input type="file" id="file" accept=".opml,.xml,.txt,text/plain" hidden>
+      </div>
+      <p class="hint">You can upload OPML from another reader, or a text file of links. Dropping a file anywhere works too.</p>
+      <div id="add-results" aria-live="polite"></div>
+    </form>
+    <ul id="feed-list"></ul>
+    <p class="hint" id="export"><a href="/feeds.opml" download>Download all feeds as OPML</a></p>
+  </dialog>
+
+  <dialog id="help" aria-labelledby="help-title">
+    <div class="dialog-head"><h2 id="help-title">Keyboard</h2><button data-close>Close</button></div>
+    <dl>
+      <div><dt>Next, previous</dt><dd><kbd>j</kbd> <kbd>k</kbd></dd></div>
+      <div><dt>Open</dt><dd><kbd>o</kbd> <kbd>enter</kbd></dd></div>
+      <div><dt>Back</dt><dd><kbd>h</kbd> <kbd>esc</kbd></dd></div>
+      <div><dt>Top, bottom</dt><dd><kbd>g</kbd> <kbd>G</kbd></dd></div>
+      <div><dt>Save</dt><dd><kbd>s</kbd></dd></div>
+      <div><dt>Toggle read</dt><dd><kbd>m</kbd></dd></div>
+      <div><dt>Mark all read</dt><dd><kbd>A</kbd></dd></div>
+      <div><dt>Full text</dt><dd><kbd>f</kbd></dd></div>
+      <div><dt>Open original</dt><dd><kbd>v</kbd></dd></div>
+      <div><dt>Unread, all, saved</dt><dd><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></dd></div>
+      <div><dt>Search</dt><dd><kbd>/</kbd></dd></div>
+      <div><dt>Add a feed</dt><dd><kbd>a</kbd></dd></div>
+      <div><dt>Refresh</dt><dd><kbd>r</kbd></dd></div>
+      <div><dt>Light or dark</dt><dd><kbd>t</kbd></dd></div>
+    </dl>
+  </dialog>
+
+  <div id="toast" role="status" popover="manual"></div>
+</body>
+</html>

@@ -1,0 +1,642 @@
+"use strict";
+// Dayline's whole interface. Sections: sky, server, state, list, reader,
+// feeds, routing, actions, keyboard.
+
+const $ = (sel) => document.querySelector(sel);
+
+// el("a", {className: "x"}, "text", child) builds an element. Text is never parsed as HTML.
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+
+// localStorage throws in some private modes.
+const remember = {
+  get(key) { try { return localStorage.getItem(key); } catch { return null; } },
+  set(key, value) { try { localStorage.setItem(key, value); } catch {} },
+};
+if (remember.get("theme")) document.documentElement.dataset.theme = remember.get("theme");
+
+// ---- sky: the color above you at each hour
+
+const SKY = [ // [hour, r, g, b]
+  [0, 52, 58, 138], [4.5, 78, 72, 168], [6, 178, 112, 178], [7, 244, 150, 150], [8.3, 248, 202, 150], [9.3, 196, 192, 232],
+  [10.5, 140, 206, 240], [14, 108, 184, 242], [16.5, 150, 190, 236], [18, 250, 186, 110], [19.2, 240, 120, 110],
+  [20.5, 170, 84, 160], [22, 88, 74, 170], [24, 52, 58, 138],
+];
+
+function sky(unix) {
+  const d = new Date(unix * 1000);
+  const hour = d.getHours() + d.getMinutes() / 60;
+  const i = SKY.findIndex(([h]) => h > hour);
+  const [a, b] = [SKY[i - 1], SKY[i]];
+  const mix = (hour - a[0]) / (b[0] - a[0]);
+  return `rgb(${[1, 2, 3].map((c) => Math.round(a[c] + (b[c] - a[c]) * mix)).join(" ")})`;
+}
+
+const now = () => Date.now() / 1000;
+const setSky = (unix) => document.documentElement.style.setProperty("--sky", sky(unix));
+
+// ---- server
+
+async function api(method, path, body) {
+  let res;
+  try {
+    res = await fetch("/api" + path, {
+      method,
+      body: body === undefined || typeof body === "string" ? body : JSON.stringify(body),
+    });
+  } catch {
+    throw new Error("Can't reach the Dayline server");
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || "Something broke on the server");
+  return data;
+}
+
+// Runs an async action and shows its error, if any, as a toast.
+const attempt = (fn) => async (...args) => {
+  try { return await fn(...args); } catch (e) { toast(e.message); }
+};
+
+let toastTimer;
+function toast(text, action, run) {
+  const box = $("#toast");
+  box.replaceChildren(text);
+  if (action) box.append(el("button", { textContent: action, onclick() { box.hidePopover(); run(); } }));
+  if (box.matches(":popover-open")) box.hidePopover(); // reopen above any dialog
+  box.showPopover();
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => box.matches(":popover-open") && box.hidePopover(), action ? 8000 : 4000);
+}
+
+// ---- state
+
+let feeds = [];
+let view = { kind: "unread", feed: 0, q: "" };
+let items = [];
+let selected = -1;
+let more = false;
+let newestId = 0;
+let loading = 0;          // increases with each load; stale responses are dropped
+let current = null;       // the open article
+let listScroll = 0;
+let cameFromList = false; // whether browser Back returns to our list
+
+async function loadFeeds() {
+  feeds = await api("GET", "/feeds");
+  showCount();
+}
+
+function showCount() {
+  const n = feeds.reduce((sum, f) => sum + f.unread, 0);
+  $("#count").textContent = n || "";
+  document.title = n ? `Dayline (${n})` : "Dayline";
+}
+
+async function setState(item, change) {
+  const before = { read: item.read, saved: item.saved };
+  const apply = (state) => {
+    const wasRead = item.read;
+    Object.assign(item, state);
+    const feed = feeds.find((f) => f.id === item.feedId);
+    if (feed) feed.unread += Number(wasRead) - Number(item.read);
+    const inList = items.find((i) => i.id === item.id);
+    if (inList && inList !== item) Object.assign(inList, state);
+    showCount();
+    updateRow(item.id);
+    if (current?.id === item.id) showToolbar();
+  };
+  apply(change);
+  try { await api("POST", "/items/state", { ids: [item.id], ...change }); }
+  catch (e) { apply(before); toast(e.message); }
+}
+
+// ---- list
+
+async function loadList() {
+  const mine = ++loading;
+  const data = await api("GET", "/items?" + listParams());
+  if (mine !== loading) return;
+  ({ items, more, newestId } = data);
+  selected = -1;
+  renderList();
+}
+
+async function loadMore() {
+  if (!more || !items.length) return;
+  more = false;
+  const mine = loading;
+  const last = items.at(-1);
+  try {
+    const data = await api("GET", `/items?${listParams()}&beforeTime=${last.published}&beforeId=${last.id}`);
+    if (mine !== loading) return;
+    items.push(...data.items);
+    more = data.more;
+    renderList();
+  } catch (e) {
+    if (mine === loading) more = true;
+    throw e;
+  }
+}
+
+// Searching from Unread looks through everything.
+const listParams = () => new URLSearchParams({ view: view.q && view.kind === "unread" ? "all" : view.kind, feed: view.feed, q: view.q });
+
+function dayName(unix) {
+  const d = new Date(unix * 1000);
+  const start = (date) => new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  const ago = Math.round((start(new Date()) - start(d)) / 864e5);
+  if (ago === 0) return "Today";
+  if (ago === 1) return "Yesterday";
+  if (ago < 7) return d.toLocaleDateString(undefined, { weekday: "long" });
+  const year = d.getFullYear() === new Date().getFullYear() ? undefined : "numeric";
+  return d.toLocaleDateString(undefined, { month: "long", day: "numeric", year });
+}
+
+const clock = (unix) => new Date(unix * 1000).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+
+function renderList() {
+  const list = $("#list");
+  $("#do-read-all").hidden = view.kind === "saved" || !!view.q || !items.some((i) => !i.read);
+  if (!items.length) return list.replaceChildren(emptyState());
+  const nodes = [];
+  let day = "";
+  let edge = items[0].published; // the hour the strip has reached so far
+  const strip = (node, to) => {
+    node.style.setProperty("--from", sky(edge));
+    node.style.setProperty("--to", sky(to));
+    edge = to;
+    nodes.push(node);
+  };
+  items.forEach((item, i) => {
+    const name = dayName(item.published);
+    if (name !== day) strip(el("h2", { className: "day", textContent: day = name }), item.published);
+    const row = el("a", { className: "row", href: "#/item/" + item.id },
+      el("span", { className: "title" }),
+      el("time", { textContent: clock(item.published) }),
+      el("span", { className: "source" }));
+    row.dataset.id = item.id;
+    strip(row, items[i + 1]?.published ?? item.published - 3600);
+  });
+  list.replaceChildren(...nodes);
+  items.forEach((item) => updateRow(item.id));
+  select(selected, false);
+}
+
+function updateRow(id) {
+  const row = document.querySelector(`.row[data-id="${id}"]`);
+  const item = items.find((i) => i.id === id);
+  if (!row || !item) return;
+  row.classList.toggle("read", item.read);
+  row.querySelector(".title").textContent = item.title;
+  row.querySelector(".source").textContent = item.feedTitle + (item.saved ? ", saved" : "");
+}
+
+function select(i, scroll = true) {
+  document.querySelector(".row.selected")?.classList.remove("selected");
+  selected = items.length ? Math.min(i, items.length - 1) : -1;
+  if (selected < 0) return;
+  const row = document.querySelectorAll(".row")[selected];
+  row.classList.add("selected");
+  if (scroll) row.scrollIntoView({ block: "center", behavior: "instant" });
+  if (selected > items.length - 8) attempt(loadMore)();
+}
+
+function emptyState() {
+  const box = (title, text, ...rest) => el("div", { className: "empty" }, el("h2", { textContent: title }), el("p", { textContent: text }), ...rest);
+  if (!feeds.length) {
+    return box("Follow the sites you like", "Paste links or upload a file of feeds. New articles gather here, newest first.",
+      el("button", { className: "primary", textContent: "Add feeds", onclick: openFeeds }));
+  }
+  if (view.q) return box("No matches", `Nothing in your articles mentions “${view.q}”.`);
+  if (view.kind === "saved") return box("Nothing saved yet", "Press s on an article, or Save while reading, to keep it here.");
+  if (view.kind === "unread") return box("You're caught up", "New articles appear here as your feeds publish them.");
+  return box("No articles yet", "They'll appear after the next refresh.");
+}
+
+new IntersectionObserver(([e]) => e.isIntersecting && attempt(loadMore)(), { rootMargin: "800px" }).observe($("#sentinel"));
+
+// ---- reader
+
+async function openArticle(id) {
+  const item = await api("GET", "/items/" + id);
+  if (route().item !== id) return; // moved on while loading
+  current = item;
+  const i = items.findIndex((x) => x.id === id);
+  if (i >= 0) select(i, false);
+  const show = () => {
+    if ($("#reader").hidden) listScroll = scrollY;
+    $("#list-page").hidden = true;
+    $("#reader").hidden = false;
+    renderArticle();
+    scrollTo(0, 0);
+  };
+  document.startViewTransition ? document.startViewTransition(show) : show();
+  if (!item.read) setState(item, { read: true });
+  if (isStub(item) && !item.full && !item.audioUrl && !videoId(item)) fullText({ quiet: true });
+}
+
+// Some feeds send only a link or a sentence; for those we fetch the page itself.
+function isStub(item) {
+  return new DOMParser().parseFromString(item.content, "text/html").body.textContent.trim().length < 250;
+}
+
+const videoId = (item) => item.url.match(/^https:\/\/www\.youtube\.com\/(?:watch\?v=|shorts\/)([\w-]{11})/)?.[1];
+
+function renderArticle() {
+  const item = current;
+  setSky(item.published);
+  $("#r-feed").textContent = item.feedTitle;
+  $("#r-feed").href = "#/feed/" + item.feedId;
+  $("#r-time").textContent = new Date(item.published * 1000).toLocaleString(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
+  $("#r-author").textContent = item.author && item.author !== item.feedTitle ? item.author : "";
+  $("#r-title").textContent = item.title;
+  $("#r-title").focus({ preventScroll: true });
+
+  const media = $("#r-media");
+  media.replaceChildren();
+  const video = videoId(item);
+  if (video) {
+    const frame = el("iframe", { allowFullscreen: true, title: item.title, referrerPolicy: "strict-origin-when-cross-origin" });
+    frame.src = "https://www.youtube-nocookie.com/embed/" + video;
+    media.append(frame);
+  }
+  if (item.audioUrl) media.append(el("audio", { controls: true, preload: "none", src: item.audioUrl }));
+
+  // The server already sanitized this HTML. Parsing it into a separate document
+  // lets us fix links and images before the browser loads any of them.
+  const doc = new DOMParser().parseFromString(
+    // A stub often holds a comments link, so it stays, below the article.
+    item.full ? item.full + (isStub(item) ? item.content : "") : item.content, "text/html");
+  for (const a of doc.querySelectorAll("a[href]")) {
+    a.href = absolute(a.getAttribute("href"), item.url);
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+  }
+  for (const img of doc.querySelectorAll("img")) {
+    const src = absolute(img.getAttribute("src") || "", item.url);
+    if (!src) { img.remove(); continue; }
+    img.src = src.replace(/^http:/, "https:");
+    img.removeAttribute("srcset");
+    img.loading = "lazy";
+    if (img.width === 1 || img.height === 1) img.remove(); // tracking pixels
+  }
+  $("#r-body").replaceChildren(...doc.body.childNodes);
+  showToolbar();
+}
+
+function absolute(href, base) {
+  try { return new URL(href, base || undefined).href; } catch { return ""; }
+}
+
+const tool = (name) => $(`.toolbar [data-do="${name}"]`);
+
+function showToolbar() {
+  tool("save").textContent = current.saved ? "Unsave" : "Save";
+  tool("original").hidden = !current.url;
+  tool("original").href = current.url || "#";
+  tool("full").hidden = !current.url || !!current.full;
+  const i = items.findIndex((x) => x.id === current.id);
+  tool("next").disabled = i >= items.length - 1;
+  $(".toolbar").classList.remove("away");
+}
+
+// The toolbar steps aside while you read down, and returns when you scroll up.
+let lastY = 0;
+addEventListener("scroll", () => {
+  const end = innerHeight + scrollY > document.documentElement.scrollHeight - 80;
+  if (Math.abs(scrollY - lastY) > 6) $(".toolbar").classList.toggle("away", scrollY > lastY && scrollY > 120 && !end);
+  lastY = scrollY;
+}, { passive: true });
+
+function closeArticle() {
+  if (cameFromList) history.back();
+  else location.hash = viewHash();
+}
+
+async function step(by) {
+  const i = items.findIndex((x) => x.id === current.id);
+  if (by > 0 && i >= items.length - 2) await loadMore();
+  const next = items[i + by];
+  // Replace, so Back returns to the list rather than through every article.
+  if (next) location.replace("#/item/" + next.id);
+}
+
+const fullText = attempt(async ({ quiet = false } = {}) => {
+  const item = current;
+  if (!item?.url || item.full) return;
+  const button = tool("full");
+  button.disabled = true;
+  button.textContent = "Loading";
+  try {
+    item.full = (await api("POST", `/items/${item.id}/full`)).full;
+    if (current === item) renderArticle();
+  } catch (e) {
+    if (!quiet) throw e;
+  } finally {
+    button.disabled = false;
+    button.textContent = "Full text";
+  }
+});
+
+// ---- feeds
+
+function openFeeds() {
+  if ($("#feeds").open) return;
+  renderFeeds();
+  $("#add-results").replaceChildren();
+  $("#feeds").showModal();
+  $("#links").focus();
+}
+
+function renderFeeds() {
+  $("#export").hidden = !feeds.length;
+  $("#feed-list").replaceChildren(...feeds.map((feed) => {
+    const li = el("li");
+    const edit = el("button", { textContent: "Edit", ariaLabel: "Edit " + feed.title, onclick: () => li.querySelector(".feed-edit") ? renderFeeds() : editFeed(feed, li) });
+    li.append(el("div", { className: "feed-line" },
+      el("a", { href: "#/feed/" + feed.id, textContent: feed.title || feed.url, onclick: () => $("#feeds").close() }),
+      el("span", { textContent: feed.unread || "" }), edit));
+    if (feed.error) li.append(el("p", { className: "error", textContent: "Last refresh failed: " + feed.error }));
+    return li;
+  }));
+}
+
+function editFeed(feed, li) {
+  const input = el("input", { value: feed.title, ariaLabel: "Feed name" });
+  const remove = el("button", { type: "button", textContent: "Remove" });
+  const form = el("form", { className: "feed-edit feed-line" }, input, el("button", { textContent: "Save name" }), remove);
+  form.onsubmit = attempt(async (e) => {
+    e.preventDefault();
+    await api("PATCH", "/feeds/" + feed.id, { title: input.value });
+    await feedsChanged();
+  });
+  // Removing also deletes saved articles, so it takes a second press.
+  remove.onclick = attempt(async () => {
+    if (!remove.dataset.sure) {
+      remove.dataset.sure = "yes";
+      remove.textContent = "Really remove?";
+      li.append(el("p", { className: "hint", textContent: "Its articles go too, including saved ones." }));
+      return;
+    }
+    await api("DELETE", "/feeds/" + feed.id);
+    await feedsChanged();
+    toast(`Removed ${feed.title}`);
+    if (view.feed === feed.id) location.hash = "#/";
+  });
+  li.append(form);
+  input.select();
+}
+
+async function feedsChanged() {
+  await loadFeeds();
+  renderFeeds();
+  if (!$("#list-page").hidden) await loadList();
+}
+
+async function addFeeds(text) {
+  const button = $("#add-submit");
+  const out = $("#add-results");
+  if (!text.trim()) return $("#links").focus();
+  button.disabled = true;
+  button.textContent = "Adding";
+  try {
+    const results = await api("POST", "/feeds", text);
+    const count = (list, word) => list.length === 1 ? `${word} ${list[0].title}.` : `${word} ${list.length} feeds.`;
+    const failed = results.filter((r) => r.error);
+    const added = results.filter((r) => r.new && !r.error);
+    const known = results.filter((r) => !r.new && !r.error);
+    out.replaceChildren();
+    if (added.length) out.append(el("p", { textContent: count(added, "Added") }));
+    if (known.length) out.append(el("p", { textContent: count(known, "Already following") }));
+    for (const f of failed) out.append(el("p", { className: "error", textContent: `${f.url}: ${f.error}` }));
+    $("#links").value = failed.map((f) => f.url).join("\n"); // left in place to fix
+    await feedsChanged();
+  } catch (e) {
+    out.replaceChildren(el("p", { className: "error", textContent: e.message }));
+  } finally {
+    button.disabled = false;
+    button.textContent = "Add feeds";
+  }
+}
+
+const addFile = attempt(async (file) => {
+  if (!file) return;
+  openFeeds();
+  await addFeeds(await file.text());
+});
+
+$("#add").onsubmit = (e) => { e.preventDefault(); addFeeds($("#links").value); };
+$("#links").onkeydown = (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) $("#add").requestSubmit(); };
+$("#pick").onclick = () => $("#file").click();
+$("#file").onchange = (e) => { addFile(e.target.files[0]); e.target.value = ""; };
+$("#open-feeds").onclick = openFeeds;
+
+for (const dialog of document.querySelectorAll("dialog")) {
+  dialog.querySelector("[data-close]").onclick = () => dialog.close();
+  let pressed = null;
+  dialog.onpointerdown = (e) => {
+    const box = dialog.getBoundingClientRect();
+    const inside = e.clientX >= box.left && e.clientX <= box.right && e.clientY >= box.top && e.clientY <= box.bottom;
+    pressed = e.target === dialog && !inside;
+  };
+  dialog.onclick = () => { if (pressed) dialog.close(); pressed = null; };
+}
+
+// Drop an OPML file, a text file or a link anywhere.
+const droppable = (e) => e.dataTransfer?.types.some((t) => t === "Files" || t === "text/uri-list");
+let dragEnd;
+addEventListener("dragover", (e) => {
+  if (!droppable(e)) return;
+  e.preventDefault();
+  document.body.classList.add("dropping");
+  clearTimeout(dragEnd);
+  dragEnd = setTimeout(() => document.body.classList.remove("dropping"), 250);
+});
+addEventListener("drop", (e) => {
+  if (!droppable(e)) return;
+  e.preventDefault();
+  const file = e.dataTransfer.files[0];
+  const link = e.dataTransfer.getData("text/uri-list");
+  if (file) addFile(file);
+  else if (link) { openFeeds(); addFeeds(link); }
+});
+
+// ---- routing: #/ #/all #/saved #/feed/3 #/item/12
+
+function route() {
+  const [, name = "", id] = location.hash.split("/");
+  return { item: name === "item" ? Number(id) : 0, feed: name === "feed" ? Number(id) : 0, kind: ["all", "saved"].includes(name) ? name : name === "feed" ? "all" : "unread" };
+}
+
+const viewHash = () => view.feed ? "#/feed/" + view.feed : view.kind === "unread" ? "#/" : "#/" + view.kind;
+
+const go = attempt(async () => {
+  const r = route();
+  if (r.item) {
+    if (!$("#list-page").hidden && items.length) cameFromList = true;
+    return openArticle(r.item);
+  }
+  const back = !$("#reader").hidden; // returning from an article
+  const sameView = r.kind === view.kind && r.feed === view.feed;
+  current = null;
+  cameFromList = false;
+  setSky(now());
+  if (!sameView) { view = { kind: r.kind, feed: r.feed, q: "" }; hideSearch(); }
+  const show = () => {
+    $("#reader").hidden = true;
+    $("#r-media").replaceChildren(); // stops playback
+    $("#list-page").hidden = false;
+    showHeader();
+    if (back && sameView && items.length) scrollTo(0, listScroll);
+  };
+  back && document.startViewTransition ? document.startViewTransition(show) : show();
+  // Coming back keeps the list as you left it; anything else reloads.
+  if (!(back && sameView && items.length)) {
+    if (!sameView) { items = []; $("#list").replaceChildren(); }
+    await loadList();
+    if (!sameView) scrollTo(0, 0);
+  }
+});
+
+function showHeader() {
+  for (const a of document.querySelectorAll("nav [data-view]")) {
+    const on = !view.feed && a.dataset.view === view.kind;
+    on ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current");
+  }
+  const feed = feeds.find((f) => f.id === view.feed);
+  $("#heading").hidden = !feed;
+  $("#heading").textContent = feed?.title ?? "";
+}
+
+// ---- actions
+
+const refresh = attempt(async () => {
+  const button = $("#do-refresh");
+  if (button.disabled) return;
+  button.disabled = true;
+  button.textContent = "Refreshing";
+  try {
+    const { added } = await api("POST", "/refresh");
+    await loadFeeds();
+    if (!current) await loadList();
+    toast(added ? `${added} new` : "Nothing new");
+  } finally {
+    button.disabled = false;
+    button.textContent = "Refresh";
+  }
+});
+
+const markAllRead = attempt(async () => {
+  if ($("#do-read-all").hidden) return;
+  const { ids } = await api("POST", "/read-all", { feed: view.feed, upToId: newestId });
+  const reload = async () => { await loadFeeds(); if (!current) await loadList(); };
+  await reload();
+  scrollTo(0, 0);
+  toast(`Marked ${ids.length} read`, "Undo", attempt(async () => {
+    await api("POST", "/items/state", { ids, read: false });
+    await reload();
+  }));
+});
+
+function showSearch() {
+  $("#search").hidden = false;
+  $("#do-search").hidden = true;
+  $("#search input").focus();
+}
+
+function hideSearch() {
+  $("#search").hidden = true;
+  $("#do-search").hidden = false;
+  $("#search input").value = "";
+}
+
+let searchTimer;
+$("#search input").oninput = (e) => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => {
+    if ($("#search").hidden) return;
+    view = { ...view, q: e.target.value.trim() };
+    attempt(loadList)();
+  }, 200);
+};
+$("#search input").onblur = (e) => { if (!e.target.value.trim()) cancelSearch(); };
+$("#search").onsubmit = (e) => { e.preventDefault(); $("#search input").blur(); };
+
+function cancelSearch() {
+  clearTimeout(searchTimer);
+  const had = view.q;
+  view = { ...view, q: "" };
+  hideSearch();
+  if (had) attempt(loadList)();
+}
+
+function toggleTheme() {
+  const root = document.documentElement;
+  const dark = root.dataset.theme ? root.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+  root.dataset.theme = dark ? "light" : "dark";
+  remember.set("theme", root.dataset.theme);
+}
+
+$("#do-search").onclick = showSearch;
+$("#do-refresh").onclick = refresh;
+$("#do-read-all").onclick = markAllRead;
+
+const toggleSaved = (item) => item && setState(item, { saved: !item.saved });
+const toolbarActions = { back: closeArticle, save: () => toggleSaved(current), full: () => fullText(), next: () => attempt(step)(1) };
+$(".toolbar").onclick = (e) => toolbarActions[e.target.dataset.do]?.();
+
+// ---- keyboard
+
+addEventListener("keydown", (e) => {
+  if (e.metaKey || e.ctrlKey || e.altKey || document.querySelector("dialog[open]")) return;
+  if (e.target.matches("input, textarea")) {
+    if (e.key === "Escape" && e.target.closest("#search")) cancelSearch();
+    return;
+  }
+  const item = current ?? items[selected];
+  const move = (by) => current ? attempt(step)(by) : select(Math.max(0, selected + by));
+  const open = () => { if (!current && item) location.hash = "#/item/" + item.id; };
+  const keys = {
+    j: () => move(1),
+    k: () => move(-1),
+    o: open,
+    h: () => current && closeArticle(),
+    Escape: () => current ? closeArticle() : !$("#search").hidden && cancelSearch(),
+    g: () => current ? scrollTo(0, 0) : (select(0), scrollTo(0, 0)),
+    G: () => current ? scrollTo(0, document.body.scrollHeight) : select(items.length - 1),
+    s: () => toggleSaved(item),
+    m: () => item && setState(item, { read: !item.read }),
+    A: () => !current && markAllRead(),
+    f: () => fullText(),
+    v: () => item?.url && window.open(item.url, "_blank", "noopener,noreferrer"),
+    r: refresh,
+    a: openFeeds,
+    t: toggleTheme,
+    "/": () => { if (!current) showSearch(); },
+    "?": () => $("#help").showModal(),
+    1: () => location.hash = "#/",
+    2: () => location.hash = "#/all",
+    3: () => location.hash = "#/saved",
+  };
+  if (e.key === "Enter" && e.target === document.body) keys.Enter = open;
+  if (!keys[e.key]) return;
+  e.preventDefault();
+  keys[e.key]();
+});
+
+// ---- start
+
+addEventListener("hashchange", go);
+// Pick up new articles when you come back to the tab after a while.
+let hiddenAt = 0;
+document.addEventListener("visibilitychange", attempt(async () => {
+  if (document.hidden) { hiddenAt = now(); return; }
+  if (now() - hiddenAt < 300) return;
+  await loadFeeds();
+  if (!current && scrollY < 200) await loadList();
+}));
+setSky(now());
+attempt(loadFeeds)().then(go);

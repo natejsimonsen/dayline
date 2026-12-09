@@ -1,0 +1,8 @@
+{
+  "name": "Dayline", "short_name": "Dayline", "start_url": "/", "display": "standalone",
+  "background_color": "#171a2c", "theme_color": "#171a2c",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" },
+    { "src": "/icon.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

@@ -1,0 +1,16 @@
+name: dayline
+services:
+  dayline:
+    container_name: dayline
+    image: dayline:local
+    build: .
+    restart: unless-stopped
+    ports: ["8090:8090"]
+    volumes: ["data:/data"]
+    environment:
+      REFRESH_EVERY: 30m
+    labels:
+      # Built here rather than pulled, so there is nothing for Watchtower to update.
+      com.centurylinklabs.watchtower.enable: "false"
+volumes:
+  data:

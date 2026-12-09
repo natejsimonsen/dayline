@@ -1,0 +1,81 @@
+// Dayline is a small self-hosted feed reader.
+//
+//	main.go   startup and configuration
+//	store.go  SQLite: every query lives here
+//	feeds.go  fetching, parsing and discovering feeds
+//	api.go    HTTP routes
+//	web/      the interface (plain HTML, CSS and JS, embedded in the binary)
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+)
+
+func env(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func main() {
+	addr := env("ADDR", ":8090")
+
+	// The container image has no shell or curl, so the binary checks itself.
+	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
+		client := http.Client{Timeout: 3 * time.Second}
+		res, err := client.Get("http://127.0.0.1" + addr + "/healthz")
+		if err != nil || res.StatusCode != http.StatusOK {
+			fmt.Fprintln(os.Stderr, "unhealthy:", err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	interval, err := time.ParseDuration(env("REFRESH_EVERY", "30m"))
+	if err != nil || interval < time.Minute {
+		log.Fatal("REFRESH_EVERY must be a duration of at least 1m, such as 30m or 2h")
+	}
+	store, err := OpenStore(env("DB_PATH", "dayline.db"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer store.Close()
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	feeds := NewFeeds(store, os.Getenv("ALLOW_PRIVATE_FEEDS") == "1")
+	go func() {
+		for {
+			if added := feeds.RefreshAll(ctx); added > 0 {
+				log.Printf("refresh: %d new", added)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(interval):
+			}
+		}
+	}()
+
+	srv := &http.Server{Addr: addr, Handler: Routes(store, feeds), ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		<-ctx.Done()
+		shut, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		srv.Shutdown(shut)
+	}()
+	log.Printf("dayline listening on %s, refreshing every %s", addr, interval)
+	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+		log.Fatal(err)
+	}
+}
