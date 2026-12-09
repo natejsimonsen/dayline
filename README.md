@@ -32,6 +32,12 @@ passwordless sudo (for `tailscale serve`).
 on the public internet. To limit it to Tailscale, change the port in
 `compose.yaml` to `127.0.0.1:8090:8090`.
 
+## Homepage
+
+`GET /api/stats` returns `{"feeds", "unread", "favorites"}` and
+`GET /api/items?view=saved` lists favorites, for a [Homepage](https://gethomepage.dev)
+`customapi` widget.
+
 ## Maintain
 
 There is no frontend build step: edit `web/` and restart.
@@ -58,5 +64,7 @@ Articles are kept forever. Removing a feed deletes its articles, saved ones incl
 
 ## Fonts
 
-[Schibsted Grotesk](https://github.com/schibsted/schibsted-grotesk) and
-[Literata](https://github.com/googlefonts/literata), both under the SIL Open Font License.
+[Schibsted Grotesk](https://github.com/schibsted/schibsted-grotesk) for the interface,
+[Bodoni Moda](https://github.com/indestructible-type/Bodoni) for article titles and
+[Newsreader](https://github.com/productiontype/Newsreader) for reading. All are under the
+SIL Open Font License.

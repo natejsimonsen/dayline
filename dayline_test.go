@@ -150,6 +150,9 @@ func TestAPI(t *testing.T) {
 	if len(list.Items) != 1 {
 		t.Fatalf("%+v", list)
 	}
+	if got := strings.TrimSpace(do("GET", "/api/stats", "").Body.String()); got != `{"feeds":1,"unread":1,"favorites":0}` {
+		t.Fatal(got)
+	}
 	if w := do("GET", "/api/items/12345", ""); w.Code != 404 {
 		t.Fatal(w.Code)
 	}

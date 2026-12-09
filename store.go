@@ -241,6 +241,20 @@ func (s *Store) SetFull(id int64, html string) error {
 	return err
 }
 
+type Stats struct {
+	Feeds     int `json:"feeds"`
+	Unread    int `json:"unread"`
+	Favorites int `json:"favorites"`
+}
+
+func (s *Store) Stats() (st Stats, err error) {
+	err = s.db.QueryRow(`SELECT
+		(SELECT COUNT(*) FROM feeds),
+		(SELECT COUNT(*) FROM items WHERE read = 0),
+		(SELECT COUNT(*) FROM items WHERE saved = 1)`).Scan(&st.Feeds, &st.Unread, &st.Favorites)
+	return st, err
+}
+
 // SetState changes read and/or saved on items. A nil field is left alone.
 func (s *Store) SetState(ids []int64, read, saved *bool) error {
 	list, err := json.Marshal(ids)

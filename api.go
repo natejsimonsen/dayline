@@ -51,6 +51,9 @@ func Routes(store *Store, feeds *Feeds) http.Handler {
 
 	api("GET /api/feeds", func(r *http.Request) (any, error) { return store.Feeds() })
 
+	// For dashboards such as Homepage.
+	api("GET /api/stats", func(r *http.Request) (any, error) { return store.Stats() })
+
 	// Body: links or OPML, as plain text.
 	api("POST /api/feeds", func(r *http.Request) (any, error) {
 		text, err := io.ReadAll(r.Body)

@@ -11,6 +11,14 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 
+function icon(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+  use.setAttribute("href", "#i-" + name);
+  svg.append(use);
+  return svg;
+}
+
 // localStorage throws in some private modes.
 const remember = {
   get(key) { try { return localStorage.getItem(key); } catch { return null; } },
@@ -36,7 +44,11 @@ function sky(unix) {
 }
 
 const now = () => Date.now() / 1000;
-const setSky = (unix) => document.documentElement.style.setProperty("--sky", sky(unix));
+function setSky(unix) {
+  const style = document.documentElement.style;
+  style.setProperty("--sky", sky(unix));
+  style.setProperty("--sky-later", sky(unix + 3 * 3600));
+}
 
 // ---- server
 
@@ -93,8 +105,23 @@ function showCount() {
   const n = feeds.reduce((sum, f) => sum + f.unread, 0);
   $("#count").textContent = n || "";
   document.title = n ? `Dayline (${n})` : "Dayline";
+  renderSide();
 }
 
+function renderSide() {
+  const mark = (a, on) => on ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current");
+  for (const a of document.querySelectorAll("#side [data-view]")) mark(a, !view.feed && a.dataset.view === view.kind);
+  $("#side-feeds").replaceChildren(...feeds.map((feed) => {
+    const a = el("a", { href: "#/feed/" + feed.id },
+      el("span", { textContent: feed.title || feed.url }), el("b", { textContent: feed.unread || "" }));
+    mark(a, view.feed === feed.id);
+    return a;
+  }));
+  $("#crumb").textContent = view.feed ? feeds.find((f) => f.id === view.feed)?.title ?? "" : { unread: "Unread", saved: "Favorites", all: "All" }[view.kind];
+  $("#crumb").href = viewHash();
+}
+
+// item.saved is what the interface calls a favorite.
 async function setState(item, change) {
   const before = { read: item.read, saved: item.saved };
   const apply = (state) => {
@@ -106,7 +133,7 @@ async function setState(item, change) {
     if (inList && inList !== item) Object.assign(inList, state);
     showCount();
     updateRow(item.id);
-    if (current?.id === item.id) showToolbar();
+    if (current?.id === item.id) showTools();
   };
   apply(change);
   try { await api("POST", "/items/state", { ids: [item.id], ...change }); }
@@ -191,7 +218,8 @@ function updateRow(id) {
   if (!row || !item) return;
   row.classList.toggle("read", item.read);
   row.querySelector(".title").textContent = item.title;
-  row.querySelector(".source").textContent = item.feedTitle + (item.saved ? ", saved" : "");
+  row.querySelector(".source").textContent = item.feedTitle;
+  if (item.saved) row.querySelector(".source").append(icon("heart"));
 }
 
 function select(i, scroll = true) {
@@ -211,7 +239,7 @@ function emptyState() {
       el("button", { className: "primary", textContent: "Add feeds", onclick: openFeeds }));
   }
   if (view.q) return box("No matches", `Nothing in your articles mentions “${view.q}”.`);
-  if (view.kind === "saved") return box("Nothing saved yet", "Press s on an article, or Save while reading, to keep it here.");
+  if (view.kind === "saved") return box("No favorites yet", "Press Like while reading an article and it stays here.");
   if (view.kind === "unread") return box("You're caught up", "New articles appear here as your feeds publish them.");
   return box("No articles yet", "They'll appear after the next refresh.");
 }
@@ -252,7 +280,7 @@ function renderArticle() {
   $("#r-feed").href = "#/feed/" + item.feedId;
   $("#r-time").textContent = new Date(item.published * 1000).toLocaleString(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
   $("#r-author").textContent = item.author && item.author !== item.feedTitle ? item.author : "";
-  $("#r-title").textContent = item.title;
+  $("#r-title").replaceChildren(item.url ? el("a", { href: item.url, target: "_blank", rel: "noopener noreferrer", textContent: item.title }) : item.title);
   $("#r-title").focus({ preventScroll: true });
 
   const media = $("#r-media");
@@ -284,32 +312,42 @@ function renderArticle() {
     if (img.width === 1 || img.height === 1) img.remove(); // tracking pixels
   }
   $("#r-body").replaceChildren(...doc.body.childNodes);
-  showToolbar();
+  showTools();
 }
 
 function absolute(href, base) {
   try { return new URL(href, base || undefined).href; } catch { return ""; }
 }
 
-const tool = (name) => $(`.toolbar [data-do="${name}"]`);
-
-function showToolbar() {
-  tool("save").textContent = current.saved ? "Unsave" : "Save";
-  tool("original").hidden = !current.url;
-  tool("original").href = current.url || "#";
-  tool("full").hidden = !current.url || !!current.full;
-  const i = items.findIndex((x) => x.id === current.id);
-  tool("next").disabled = i >= items.length - 1;
-  $(".toolbar").classList.remove("away");
+// Shows the top toolbar's controls for what's on screen: a list or an article.
+function showTools() {
+  $("#list-tools").hidden = !!current;
+  $("#article-tools").hidden = !current;
+  if (!current) return;
+  $("#do-copy").hidden = !current.url;
+  $("#do-like").setAttribute("aria-pressed", current.saved);
+  $("#do-like span").textContent = current.saved ? "Liked" : "Like";
 }
 
-// The toolbar steps aside while you read down, and returns when you scroll up.
-let lastY = 0;
-addEventListener("scroll", () => {
-  const end = innerHeight + scrollY > document.documentElement.scrollHeight - 80;
-  if (Math.abs(scrollY - lastY) > 6) $(".toolbar").classList.toggle("away", scrollY > lastY && scrollY > 120 && !end);
-  lastY = scrollY;
-}, { passive: true });
+async function copyLink(item) {
+  if (!item?.url) return;
+  if (!(await copyText(item.url))) return toast("Couldn't copy: " + item.url);
+  toast("Link copied");
+  const use = $("#do-copy use");
+  use.setAttribute("href", "#i-check");
+  setTimeout(() => use.setAttribute("href", "#i-link"), 1500);
+}
+
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true; } catch {}
+  // Browsers only offer the clipboard over HTTPS; this older way covers http://192.168...
+  const box = el("textarea", { value: text, className: "offscreen", readOnly: true });
+  document.body.append(box);
+  box.select();
+  const copied = document.execCommand("copy");
+  box.remove();
+  return copied;
+}
 
 function closeArticle() {
   if (cameFromList) history.back();
@@ -326,18 +364,14 @@ async function step(by) {
 
 const fullText = attempt(async ({ quiet = false } = {}) => {
   const item = current;
-  if (!item?.url || item.full) return;
-  const button = tool("full");
-  button.disabled = true;
-  button.textContent = "Loading";
+  if (!item?.url || item.full || item.loadingFull) return;
+  item.loadingFull = true;
+  if (!quiet) toast("Loading the full article");
   try {
     item.full = (await api("POST", `/items/${item.id}/full`)).full;
     if (current === item) renderArticle();
   } catch (e) {
     if (!quiet) throw e;
-  } finally {
-    button.disabled = false;
-    button.textContent = "Full text";
   }
 });
 
@@ -345,6 +379,7 @@ const fullText = attempt(async ({ quiet = false } = {}) => {
 
 function openFeeds() {
   if ($("#feeds").open) return;
+  showMenu(false);
   renderFeeds();
   $("#add-results").replaceChildren();
   $("#feeds").showModal();
@@ -475,6 +510,7 @@ const viewHash = () => view.feed ? "#/feed/" + view.feed : view.kind === "unread
 
 const go = attempt(async () => {
   const r = route();
+  showMenu(false);
   if (r.item) {
     if (!$("#list-page").hidden && items.length) cameFromList = true;
     return openArticle(r.item);
@@ -485,11 +521,12 @@ const go = attempt(async () => {
   cameFromList = false;
   setSky(now());
   if (!sameView) { view = { kind: r.kind, feed: r.feed, q: "" }; hideSearch(); }
+  renderSide();
   const show = () => {
     $("#reader").hidden = true;
     $("#r-media").replaceChildren(); // stops playback
     $("#list-page").hidden = false;
-    showHeader();
+    showTools();
     if (back && sameView && items.length) scrollTo(0, listScroll);
   };
   back && document.startViewTransition ? document.startViewTransition(show) : show();
@@ -501,23 +538,13 @@ const go = attempt(async () => {
   }
 });
 
-function showHeader() {
-  for (const a of document.querySelectorAll("nav [data-view]")) {
-    const on = !view.feed && a.dataset.view === view.kind;
-    on ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current");
-  }
-  const feed = feeds.find((f) => f.id === view.feed);
-  $("#heading").hidden = !feed;
-  $("#heading").textContent = feed?.title ?? "";
-}
-
 // ---- actions
 
 const refresh = attempt(async () => {
   const button = $("#do-refresh");
   if (button.disabled) return;
   button.disabled = true;
-  button.textContent = "Refreshing";
+  button.classList.add("busy");
   try {
     const { added } = await api("POST", "/refresh");
     await loadFeeds();
@@ -525,12 +552,12 @@ const refresh = attempt(async () => {
     toast(added ? `${added} new` : "Nothing new");
   } finally {
     button.disabled = false;
-    button.textContent = "Refresh";
+    button.classList.remove("busy");
   }
 });
 
 const markAllRead = attempt(async () => {
-  if ($("#do-read-all").hidden) return;
+  if ($("#do-read-all").hidden || current) return;
   const { ids } = await api("POST", "/read-all", { feed: view.feed, upToId: newestId });
   const reload = async () => { await loadFeeds(); if (!current) await loadList(); };
   await reload();
@@ -542,14 +569,13 @@ const markAllRead = attempt(async () => {
 });
 
 function showSearch() {
-  $("#search").hidden = false;
-  $("#do-search").hidden = true;
+  $("#bar").classList.add("searching"); // only matters on small screens
   $("#search input").focus();
 }
 
 function hideSearch() {
-  $("#search").hidden = true;
-  $("#do-search").hidden = false;
+  clearTimeout(searchTimer);
+  $("#bar").classList.remove("searching");
   $("#search input").value = "";
 }
 
@@ -557,7 +583,6 @@ let searchTimer;
 $("#search input").oninput = (e) => {
   clearTimeout(searchTimer);
   searchTimer = setTimeout(() => {
-    if ($("#search").hidden) return;
     view = { ...view, q: e.target.value.trim() };
     attempt(loadList)();
   }, 200);
@@ -573,27 +598,54 @@ function cancelSearch() {
   if (had) attempt(loadList)();
 }
 
-function toggleTheme() {
-  const root = document.documentElement;
-  const dark = root.dataset.theme ? root.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
-  root.dataset.theme = dark ? "light" : "dark";
-  remember.set("theme", root.dataset.theme);
+// Follows your system until you pick a theme.
+const systemDark = matchMedia("(prefers-color-scheme: dark)");
+const isDark = () => document.documentElement.dataset.theme ? document.documentElement.dataset.theme === "dark" : systemDark.matches;
+
+function showTheme() {
+  const label = isDark() ? "Switch to light" : "Switch to dark";
+  $("#do-theme").ariaLabel = label;
+  $("#do-theme").title = label + " (t)";
+  $("#do-theme use").setAttribute("href", isDark() ? "#i-sun" : "#i-moon");
 }
+
+function toggleTheme() {
+  const theme = isDark() ? "light" : "dark";
+  const change = () => { document.documentElement.dataset.theme = theme; showTheme(); };
+  remember.set("theme", theme);
+  document.startViewTransition ? document.startViewTransition(change) : change();
+}
+systemDark.onchange = showTheme;
+showTheme();
 
 $("#do-search").onclick = showSearch;
 $("#do-refresh").onclick = refresh;
 $("#do-read-all").onclick = markAllRead;
 
 const toggleSaved = (item) => item && setState(item, { saved: !item.saved });
-const toolbarActions = { back: closeArticle, save: () => toggleSaved(current), full: () => fullText(), next: () => attempt(step)(1) };
-$(".toolbar").onclick = (e) => toolbarActions[e.target.dataset.do]?.();
+$("#do-like").onclick = () => toggleSaved(current);
+$("#do-copy").onclick = () => copyLink(current);
+$("#do-theme").onclick = toggleTheme;
+$("#home").onclick = () => { if (location.hash.replace(/^#\/?/, "") === "") scrollTo({ top: 0, behavior: "smooth" }); };
+$("#crumb").onclick = (e) => {
+  e.preventDefault();
+  current ? closeArticle() : scrollTo({ top: 0, behavior: "smooth" });
+};
+
+// On small screens the side toolbar is a drawer.
+function showMenu(open) {
+  document.body.classList.toggle("menu-open", open);
+  $("#menu").setAttribute("aria-expanded", open);
+}
+$("#menu").onclick = () => showMenu(!document.body.classList.contains("menu-open"));
+$("#scrim").onclick = () => showMenu(false);
 
 // ---- keyboard
 
 addEventListener("keydown", (e) => {
   if (e.metaKey || e.ctrlKey || e.altKey || document.querySelector("dialog[open]")) return;
   if (e.target.matches("input, textarea")) {
-    if (e.key === "Escape" && e.target.closest("#search")) cancelSearch();
+    if (e.key === "Escape" && e.target.closest("#search")) { cancelSearch(); e.target.blur(); }
     return;
   }
   const item = current ?? items[selected];
@@ -604,13 +656,14 @@ addEventListener("keydown", (e) => {
     k: () => move(-1),
     o: open,
     h: () => current && closeArticle(),
-    Escape: () => current ? closeArticle() : !$("#search").hidden && cancelSearch(),
+    Escape: () => document.body.classList.contains("menu-open") ? showMenu(false) : current ? closeArticle() : view.q && cancelSearch(),
     g: () => current ? scrollTo(0, 0) : (select(0), scrollTo(0, 0)),
     G: () => current ? scrollTo(0, document.body.scrollHeight) : select(items.length - 1),
     s: () => toggleSaved(item),
     m: () => item && setState(item, { read: !item.read }),
     A: () => !current && markAllRead(),
     f: () => fullText(),
+    c: () => copyLink(item),
     v: () => item?.url && window.open(item.url, "_blank", "noopener,noreferrer"),
     r: refresh,
     a: openFeeds,
@@ -618,8 +671,8 @@ addEventListener("keydown", (e) => {
     "/": () => { if (!current) showSearch(); },
     "?": () => $("#help").showModal(),
     1: () => location.hash = "#/",
-    2: () => location.hash = "#/all",
-    3: () => location.hash = "#/saved",
+    2: () => location.hash = "#/saved",
+    3: () => location.hash = "#/all",
   };
   if (e.key === "Enter" && e.target === document.body) keys.Enter = open;
   if (!keys[e.key]) return;

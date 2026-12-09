@@ -14,48 +14,70 @@
   <script src="/app.js" defer></script>
 </head>
 <body>
+  <svg hidden>
+      <symbol id="i-unread" viewBox="0 0 24 24"><path d="M3 13h5l1.5 3h5L16 13h5M3 13l3-8.5h12L21 13v6.5H3Z"/></symbol>
+      <symbol id="i-all" viewBox="0 0 24 24"><path d="M12 3 2 8l10 5 10-5-10-5ZM2 13l10 5 10-5"/></symbol>
+      <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 20.5S2.5 15 2.5 8.7A5.2 5.2 0 0 1 12 5.9a5.2 5.2 0 0 1 9.5 2.8C21.5 15 12 20.5 12 20.5Z"/></symbol>
+      <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13.500a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.700M14 10.500a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24"><path d="m4 12.5 5.5 5.500L20 7"/></symbol>
+      <symbol id="i-checks" viewBox="0 0 24 24"><path d="m2 12.5 5 5L17 7M12.5 16.500l1 1L22 8.5"/></symbol>
+      <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20.5 11A8.6 8.6 0 0 0 5.5 6.300L3 9M3 3.500V9h5.500M3.5 13a8.6 8.6 0 0 0 15 4.700L21 15M21 20.500V15h-5.5"/></symbol>
+      <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20.5 20.5-4.5-4.5"/></symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+      <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.5 14A8.7 8.7 0 1 1 10 3.5 7 7 0 0 0 20.5 14Z"/></symbol>
+      <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5"/><path d="M12 1.5v2M12 20.5v2M1.5 12h2M20.5 12h2M4.6 4.6 6 6M18 18l1.4 1.4M4.6 19.4 6 18M18 6l1.4-1.4"/></symbol>
+      <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 11.5 12 4l9 7.5M5.5 9.5V20h13V9.5M10 20v-5.5h4V20"/></symbol>
+      <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10"/></symbol>
+  </svg>
   <div id="glow" aria-hidden="true"></div>
 
-  <div id="list-page">
-    <header>
-      <a class="wordmark" href="#/">Dayline</a>
-      <nav aria-label="Views">
-        <a href="#/" data-view="unread">Unread <span id="count"></span></a>
-        <a href="#/all" data-view="all">All</a>
-        <a href="#/saved" data-view="saved">Saved</a>
-        <button id="open-feeds">Feeds</button>
-      </nav>
-    </header>
-    <main>
-      <div id="subhead">
-        <h1 id="heading" hidden></h1>
-        <form id="search" role="search" hidden>
-          <input type="search" name="q" placeholder="Search articles" aria-label="Search articles" autocomplete="off">
+  <aside id="side">
+    <a class="wordmark" href="#/">Dayline</a>
+    <nav aria-label="Views">
+      <a href="#/" data-view="unread"><svg><use href="#i-unread"/></svg><span>Unread</span><b id="count"></b></a>
+      <a href="#/saved" data-view="saved"><svg><use href="#i-heart"/></svg><span>Favorites</span></a>
+      <a href="#/all" data-view="all"><svg><use href="#i-all"/></svg><span>All</span></a>
+    </nav>
+    <nav id="side-feeds" aria-label="Feeds"></nav>
+    <div class="side-foot">
+      <button id="open-feeds"><svg><use href="#i-plus"/></svg><span>Manage feeds</span></button>
+    </div>
+  </aside>
+  <div id="scrim"></div>
+
+  <div id="stage">
+    <div id="bar" role="toolbar" aria-label="Toolbar">
+      <button id="menu" class="icon" aria-label="Menu" aria-expanded="false"><svg><use href="#i-menu"/></svg></button>
+      <a id="home" class="icon" href="#/" aria-label="Home" title="Home (1)"><svg><use href="#i-home"/></svg></a>
+      <a id="crumb" href="#/"></a>
+      <div class="tools" id="list-tools">
+        <form id="search" role="search">
+          <svg><use href="#i-search"/></svg>
+          <input type="search" name="q" placeholder="Search" aria-label="Search articles" autocomplete="off">
         </form>
-        <div class="actions">
-          <button id="do-search">Search</button>
-          <button id="do-refresh">Refresh</button>
-          <button id="do-read-all">Mark all read</button>
-        </div>
+        <button id="do-search" class="icon" aria-label="Search" title="Search (/)"><svg><use href="#i-search"/></svg></button>
+        <button id="do-refresh" class="icon" aria-label="Refresh" title="Refresh (r)"><svg><use href="#i-refresh"/></svg></button>
+        <button id="do-read-all" class="icon" aria-label="Mark all read" title="Mark all read (A)"><svg><use href="#i-checks"/></svg></button>
       </div>
+      <div class="tools" id="article-tools" hidden>
+        <button id="do-copy" title="Copy link to the original (c)"><svg><use href="#i-link"/></svg><span>Copy link</span></button>
+        <button id="do-like" aria-pressed="false" title="Like (s)"><svg><use href="#i-heart"/></svg><span>Like</span></button>
+      </div>
+      <button id="do-theme" class="icon"><svg><use href="#i-moon"/></svg></button>
+    </div>
+
+    <main id="list-page">
       <div id="list"></div>
       <div id="sentinel"></div>
     </main>
-  </div>
 
-  <div id="reader" hidden>
-    <article>
-      <p class="meta"><a id="r-feed"></a><time id="r-time"></time><span id="r-author"></span></p>
-      <h1 id="r-title" tabindex="-1"></h1>
-      <div id="r-media"></div>
-      <div id="r-body"></div>
-    </article>
-    <div class="toolbar" role="toolbar" aria-label="Article">
-      <button data-do="back">Back</button>
-      <button data-do="save">Save</button>
-      <button data-do="full">Full text</button>
-      <a data-do="original" target="_blank" rel="noopener noreferrer">Original</a>
-      <button data-do="next">Next</button>
+    <div id="reader" hidden>
+      <article>
+        <p class="meta"><a id="r-feed"></a><time id="r-time"></time><span id="r-author"></span></p>
+        <h1 id="r-title" tabindex="-1"></h1>
+        <div id="r-media"></div>
+        <div id="r-body"></div>
+      </article>
     </div>
   </div>
 
@@ -83,12 +105,13 @@
       <div><dt>Open</dt><dd><kbd>o</kbd> <kbd>enter</kbd></dd></div>
       <div><dt>Back</dt><dd><kbd>h</kbd> <kbd>esc</kbd></dd></div>
       <div><dt>Top, bottom</dt><dd><kbd>g</kbd> <kbd>G</kbd></dd></div>
-      <div><dt>Save</dt><dd><kbd>s</kbd></dd></div>
+      <div><dt>Like</dt><dd><kbd>s</kbd></dd></div>
+      <div><dt>Copy link</dt><dd><kbd>c</kbd></dd></div>
       <div><dt>Toggle read</dt><dd><kbd>m</kbd></dd></div>
       <div><dt>Mark all read</dt><dd><kbd>A</kbd></dd></div>
       <div><dt>Full text</dt><dd><kbd>f</kbd></dd></div>
       <div><dt>Open original</dt><dd><kbd>v</kbd></dd></div>
-      <div><dt>Unread, all, saved</dt><dd><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></dd></div>
+      <div><dt>Unread, favorites, all</dt><dd><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></dd></div>
       <div><dt>Search</dt><dd><kbd>/</kbd></dd></div>
       <div><dt>Add a feed</dt><dd><kbd>a</kbd></dd></div>
       <div><dt>Refresh</dt><dd><kbd>r</kbd></dd></div>
