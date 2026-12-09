@@ -82,7 +82,11 @@ var (
 	}, []string{"direction"})
 	aiScores = promauto.NewHistogram(prometheus.HistogramOpts{
 		Name: "dayline_ai_score", Help: "Scores given by the AI-writing check.",
-		Buckets: []float64{10, 29, 50, 79, 100},
+		Buckets: []float64{10, 29, 50, labelAbove, 100},
+	})
+	lastNightly = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "dayline_last_nightly_timestamp_seconds",
+		Help: "When the nightly AI-writing check last worked, or when Dayline started.",
 	})
 	browserErrors = promauto.NewCounter(prometheus.CounterOpts{
 		Name: "dayline_browser_errors_total", Help: "Errors in the interface, reported by browsers.",
@@ -94,6 +98,7 @@ func init() {
 		Name: "dayline_build_info", Help: "The running version.", ConstLabels: prometheus.Labels{"version": version},
 	}, func() float64 { return 1 })
 	lastRefresh.SetToCurrentTime()
+	lastNightly.SetToCurrentTime()
 	// Start at zero, so the first one counts as an increase.
 	for _, r := range []string{"ok", "unchanged", "error"} {
 		fetchSeconds.WithLabelValues(r)
@@ -122,11 +127,13 @@ var (
 	descArticles = prometheus.NewDesc("dayline_feed_articles", "Articles stored.", feedLabels, nil)
 	descNewest   = prometheus.NewDesc("dayline_feed_newest_timestamp_seconds", "When the feed's newest article was published.", feedLabels, nil)
 	descLikes    = prometheus.NewDesc("dayline_favorites", "Liked articles.", nil, nil)
+	descLabeled  = prometheus.NewDesc("dayline_ai_labeled", "Articles with an AI label.", nil, nil)
+	descWaiting  = prometheus.NewDesc("dayline_ai_unchecked", "Articles not yet checked for AI writing.", nil, nil)
 	descDBBytes  = prometheus.NewDesc("dayline_database_bytes", "Size of the database.", nil, nil)
 )
 
 func (l library) Describe(ch chan<- *prometheus.Desc) {
-	for _, d := range []*prometheus.Desc{descFeedUp, descUnread, descArticles, descNewest, descLikes, descDBBytes} {
+	for _, d := range []*prometheus.Desc{descFeedUp, descUnread, descArticles, descNewest, descLikes, descLabeled, descWaiting, descDBBytes} {
 		ch <- d
 	}
 }
@@ -157,6 +164,12 @@ func (l library) Collect(ch chan<- prometheus.Metric) {
 	}
 	if st, err := l.store.Stats(ctx); err == nil {
 		gauge(descLikes, float64(st.Favorites))
+	}
+	if n, err := l.store.Labeled(ctx); err == nil {
+		gauge(descLabeled, float64(n))
+	}
+	if ids, err := l.store.Unchecked(ctx, chatGPT); err == nil {
+		gauge(descWaiting, float64(len(ids)))
 	}
 	if n, err := l.store.Bytes(ctx); err == nil {
 		gauge(descDBBytes, float64(n))

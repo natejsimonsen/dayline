@@ -280,6 +280,7 @@ function updateRow(id) {
   row.querySelector(".title").textContent = item.title;
   row.querySelector(".source").textContent = item.feedTitle;
   if (item.saved) row.querySelector(".source").append(icon("heart"));
+  row.querySelector(".title").append(...aiLabel(item));
 }
 
 function select(i, scroll = true) {
@@ -369,6 +370,7 @@ function renderArticle() {
   $("#r-feed").textContent = item.feedTitle;
   $("#r-feed").href = "#/feed/" + item.feedId;
   $("#r-time").textContent = new Date(item.published * 1000).toLocaleString(undefined, { month: "long", day: "numeric", hour: "numeric", minute: "2-digit" });
+  $("#r-ai").hidden = !item.looksAI;
   $("#r-title").replaceChildren(item.url ? el("a", { href: item.url, target: "_blank", rel: "noopener noreferrer", textContent: item.title }) : item.title);
   $("#r-title").focus({ preventScroll: true });
 
@@ -495,16 +497,25 @@ function openAbout() {
   }, (e) => { if (open()) $("#about-bio").textContent = e.message + "."; });
 
   api("POST", `/items/${item.id}/ai-check`).then((check) => {
-    if (open()) $("#ai").replaceChildren(...verdict(check));
+    if (!open()) return;
+    $("#ai").replaceChildren(...verdict(check));
+    for (const it of [item, items.find((i) => i.id === item.id)]) if (it) it.looksAI = check.score > 75;
+    $("#r-ai").hidden = !item.looksAI;
+    updateRow(item.id);
   }, (e) => { if (open()) $("#ai").replaceChildren(el("p", { className: "error", textContent: e.message + "." })); });
 }
 
 // Wording is cautious on purpose. When tested with gemma4:12b, 14 of 14 human posts
-// scored 20 or less, but so did 2 of 8 AI posts, and only 4 of those 8 passed 80.
+// scored 20 or less, but so did 2 of 8 AI posts, and only 4 of those 8 passed 75.
+// The label for articles the nightly check scored above 75 (see nightly.go).
+function aiLabel(item) {
+  return item.looksAI ? [" ", el("span", { className: "ai-label", textContent: "AI", title: "Reads like AI wrote it. A guess, not proof" })] : [];
+}
+
 function verdict({ score, reasons }) {
   const why = el("ul", {}, ...(reasons ?? []).map((r) => el("li", { textContent: r })));
   if (score < 0) return [el("strong", { textContent: "Can't tell" }), why];
-  const words = score < 30 ? "No clear signs" : score < 80 ? "Some signs of AI" : "Probably AI";
+  const words = score < 30 ? "No clear signs" : score <= 75 ? "Some signs of AI" : "Probably AI";
   const bar = el("meter", { min: 0, max: 100, value: score, ariaLabel: "Chance AI wrote this" });
   return [el("strong", { textContent: words }), el("span", { textContent: `${score}% AI` }), bar, why,
     el("p", { className: "hint", textContent: "A small AI model's guess. It misses a lot, so a low score doesn't prove a person wrote it." })];
@@ -758,7 +769,7 @@ $("#do-read-all").onclick = markAllRead;
 
 const toggleSaved = (item) => item && setState(item, { saved: !item.saved });
 $("#do-like").onclick = () => toggleSaved(current);
-$("#do-about").onclick = openAbout;
+$("#do-about").onclick = $("#r-ai").onclick = openAbout;
 $("#do-copy").onclick = () => copyLink(current);
 $("#do-theme").onclick = toggleTheme;
 $("#home").onclick = () => { if (location.hash.replace(/^#\/?/, "") === "") scrollTo({ top: 0, behavior: "smooth" }); };

@@ -198,6 +198,8 @@ type AICheck struct {
 	Words   int      `json:"-"`       // length of the text checked, to notice when it changes
 }
 
+const minWords = 150 // fewer than this isn't enough to judge
+
 // Anything older than ChatGPT was written by a person.
 var chatGPT = time.Date(2022, 11, 30, 0, 0, 0, 0, time.UTC)
 
@@ -222,8 +224,8 @@ func (a *AI) Check(ctx context.Context, it Item) (AICheck, error) {
 		text = full
 	}
 	words := len(strings.Fields(text))
-	if words < 150 {
-		return AICheck{Score: -1, Reasons: []string{"There isn't enough text here to judge"}}, nil
+	if words < minWords {
+		return AICheck{Score: -1, Reasons: []string{"There isn't enough text here to judge"}, Words: words}, nil
 	}
 	if c, err := a.store.AICheck(ctx, it.ID); err == nil && c.Words == words {
 		return c, nil

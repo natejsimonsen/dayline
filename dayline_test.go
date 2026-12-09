@@ -129,7 +129,7 @@ func TestPagingAndState(t *testing.T) {
 
 func TestAPI(t *testing.T) {
 	store, feeds := setup(t)
-	h := Routes(store, feeds, NewAI(store, feeds, "", ""))
+	h := Routes(store, feeds, NewAI(store, feeds, "", ""), &Nightly{})
 	do := func(method, path, body string, header ...string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
 		for i := 0; i < len(header); i += 2 {
@@ -212,7 +212,7 @@ func TestStrangersCanOnlyRead(t *testing.T) {
 	store.SaveItems(t.Context(), id, []Item{{GUID: "a", Title: "a", Content: "x", Published: time.Now().Unix()}}, time.Time{})
 	yes := true
 	store.SetState(t.Context(), []int64{1}, &yes, nil)
-	door := FrontDoor(Routes(store, feeds, NewAI(store, feeds, "", "")), PublicRoutes(store))
+	door := FrontDoor(Routes(store, feeds, NewAI(store, feeds, "", ""), &Nightly{}), PublicRoutes(store))
 	do := func(method, path string, header ...string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, strings.NewReader(`{"ids":[1],"saved":true}`))
 		for i := 0; i < len(header); i += 2 {
@@ -224,7 +224,7 @@ func TestStrangersCanOnlyRead(t *testing.T) {
 	}
 	for _, try := range []string{"POST /api/feeds", "PATCH /api/feeds/1", "DELETE /api/feeds/1", "POST /api/items/state",
 		"POST /api/read-all", "POST /api/refresh", "POST /api/items/1/full", "POST /api/items/1/writer", "POST /api/items/1/ai-check",
-		"GET /api/stats", "POST /api/browser-error", "DELETE //api/feeds/1", "DELETE /api/../api/feeds/1"} {
+		"GET /api/stats", "POST /api/browser-error", "POST /api/nightly", "DELETE //api/feeds/1", "DELETE /api/../api/feeds/1"} {
 		method, path, _ := strings.Cut(try, " ")
 		if w := do(method, path); w.Code < 300 {
 			t.Errorf("stranger could %s: %d", try, w.Code)
@@ -259,7 +259,7 @@ func TestMetrics(t *testing.T) {
 	store, feeds := setup(t)
 	store.AddFeed(t.Context(), "https://example.com/a?key=SECRET", "Same", "")
 	store.AddFeed(t.Context(), "https://example.com/b", "Same", "") // equal titles must not break collection
-	h := Routes(store, feeds, NewAI(store, feeds, "", ""))
+	h := Routes(store, feeds, NewAI(store, feeds, "", ""), &Nightly{})
 	get := func(path string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
@@ -276,5 +276,43 @@ func TestMetrics(t *testing.T) {
 	}
 	if strings.Contains(w.Body.String(), "SECRET") {
 		t.Error("feed address leaked")
+	}
+}
+
+func TestNightlyLabels(t *testing.T) {
+	store, feeds := setup(t)
+	score, asked := 76, 0
+	ollama := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked++
+		json.NewEncoder(w).Encode(map[string]any{"message": map[string]string{
+			"content": fmt.Sprintf(`{"ai_signs": ["a"], "human_signs": ["b"], "ai_likelihood": %d}`, score)}})
+		score-- // the next article gets 75, which is not above 75
+	}))
+	t.Cleanup(ollama.Close)
+	id, _, _ := store.AddFeed(t.Context(), "https://example.com/f", "F", "")
+	now, long := time.Now().Unix(), strings.Repeat("word ", 200)
+	store.SaveItems(t.Context(), id, []Item{
+		{GUID: "newest", Content: long, Published: now}, {GUID: "next", Content: long, Published: now - 9},
+		{GUID: "short", Content: "hi", Published: now - 10}, {GUID: "old", Content: long, Published: 1e9},
+	}, time.Time{})
+	n := &Nightly{store: store, feeds: feeds, ai: NewAI(store, feeds, ollama.URL, "m")}
+	n.Check(t.Context(), 0)
+	n.Check(t.Context(), 0) // nothing left to ask about
+	if asked != 2 {
+		t.Fatalf("asked %d times, want 2", asked)
+	}
+	items, _ := store.Items(t.Context(), ItemQuery{Limit: 9})
+	for i, want := range []bool{true, false, false, false} {
+		if items[i].LooksAI != want {
+			t.Errorf("item %d labeled %v", i, items[i].LooksAI)
+		}
+	}
+	if it, _ := store.Item(t.Context(), 1); !it.LooksAI {
+		t.Error("open article lost its label")
+	}
+	w := httptest.NewRecorder()
+	PublicRoutes(store).ServeHTTP(w, httptest.NewRequest("GET", "/api/items", nil))
+	if strings.Contains(w.Body.String(), "looksAI") {
+		t.Error("labels are public")
 	}
 }

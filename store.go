@@ -81,6 +81,7 @@ type Item struct {
 	Published int64  `json:"published"`
 	Read      bool   `json:"read"`
 	Saved     bool   `json:"saved"`
+	LooksAI   bool   `json:"looksAI,omitempty"` // scored above labelAbove
 }
 
 type Store struct{ db *sql.DB }
@@ -172,6 +173,33 @@ func (s *Store) SetAICheck(ctx context.Context, itemID int64, c AICheck) error {
 	return err
 }
 
+// Unchecked lists articles published since a date that haven't been checked for
+// AI writing, newest first.
+func (s *Store) Unchecked(ctx context.Context, since time.Time) ([]int64, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id FROM items WHERE published >= ? AND id NOT IN (SELECT item_id FROM ai_checks)
+		ORDER BY published DESC`, since.Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// Labeled counts articles with an AI label.
+func (s *Store) Labeled(ctx context.Context) (n int, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM ai_checks WHERE score > ?`, labelAbove).Scan(&n)
+	return n, err
+}
+
 // AddFeed returns the feed's id and whether it is new.
 func (s *Store) AddFeed(ctx context.Context, url, title, siteURL string) (id int64, added bool, err error) {
 	res, err := s.db.ExecContext(ctx, `INSERT INTO feeds (url, title, site_url) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`, url, title, siteURL)
@@ -254,7 +282,7 @@ type ItemQuery struct {
 var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
 func (s *Store) Items(ctx context.Context, q ItemQuery) ([]Item, error) {
-	where, args := []string{"1"}, []any{}
+	where, args := []string{"1"}, []any{labelAbove}
 	switch q.View {
 	case "unread":
 		where = append(where, "i.read = 0")
@@ -277,8 +305,8 @@ func (s *Store) Items(ctx context.Context, q ItemQuery) ([]Item, error) {
 		args = append(args, q.BeforeTime, q.BeforeID)
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT i.id, i.feed_id, f.title, i.url, i.title, i.published, i.read, i.saved
-		FROM items i JOIN feeds f ON f.id = i.feed_id
+		SELECT i.id, i.feed_id, f.title, i.url, i.title, i.published, i.read, i.saved, COALESCE(c.score, 0) > ?
+		FROM items i JOIN feeds f ON f.id = i.feed_id LEFT JOIN ai_checks c ON c.item_id = i.id
 		WHERE `+strings.Join(where, " AND ")+`
 		ORDER BY i.published DESC, i.id DESC LIMIT ?`, append(args, q.Limit)...)
 	if err != nil {
@@ -288,7 +316,7 @@ func (s *Store) Items(ctx context.Context, q ItemQuery) ([]Item, error) {
 	items := []Item{}
 	for rows.Next() {
 		var it Item
-		if err := rows.Scan(&it.ID, &it.FeedID, &it.FeedTitle, &it.URL, &it.Title, &it.Published, &it.Read, &it.Saved); err != nil {
+		if err := rows.Scan(&it.ID, &it.FeedID, &it.FeedTitle, &it.URL, &it.Title, &it.Published, &it.Read, &it.Saved, &it.LooksAI); err != nil {
 			return nil, err
 		}
 		items = append(items, it)
@@ -299,10 +327,11 @@ func (s *Store) Items(ctx context.Context, q ItemQuery) ([]Item, error) {
 func (s *Store) Item(ctx context.Context, id int64) (it Item, err error) {
 	err = s.db.QueryRowContext(ctx, `
 		SELECT i.id, i.feed_id, f.title, i.url, i.title, i.author, i.content, i.full_content,
-		       i.audio_url, i.published, i.read, i.saved
-		FROM items i JOIN feeds f ON f.id = i.feed_id WHERE i.id = ?`, id).
+		       i.audio_url, i.published, i.read, i.saved, COALESCE(c.score, 0) > ?
+		FROM items i JOIN feeds f ON f.id = i.feed_id LEFT JOIN ai_checks c ON c.item_id = i.id
+		WHERE i.id = ?`, labelAbove, id).
 		Scan(&it.ID, &it.FeedID, &it.FeedTitle, &it.URL, &it.Title, &it.Author, &it.Content, &it.Full,
-			&it.AudioURL, &it.Published, &it.Read, &it.Saved)
+			&it.AudioURL, &it.Published, &it.Read, &it.Saved, &it.LooksAI)
 	return it, err
 }
 

@@ -43,13 +43,14 @@ func PublicRoutes(store *Store) http.Handler {
 		page, err := listItems(store, r, view)
 		for i := range page.Items {
 			page.Items[i].Read = false
+			page.Items[i].LooksAI = false // a guess; not something to say about people in public
 		}
 		return page, err
 	}))
 
 	mux.HandleFunc("GET /api/items/{id}", serveJSON(func(r *http.Request) (any, error) {
 		it, err := store.Item(r.Context(), pathID(r))
-		it.Read = false
+		it.Read, it.LooksAI = false, false
 		return it, err
 	}))
 

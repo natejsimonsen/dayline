@@ -5,6 +5,7 @@
 //	feeds.go  fetching, parsing and discovering feeds
 //	public.go the view-only copy for people outside your tailnet
 //	telemetry.go metrics, traces and logs
+//	nightly.go checks new articles for AI writing while you sleep
 //	ai.go     questions for a local AI model
 //	api.go    HTTP routes
 //	web/      the interface (plain HTML, CSS and JS, embedded in the binary)
@@ -80,7 +81,14 @@ func main() {
 		}
 	}()
 
-	full := Routes(store, feeds, ai)
+	nightly := &Nightly{store: store, feeds: feeds, ai: ai}
+	if at := os.Getenv("NIGHTLY_AT"); at != "" && ai.url != "" {
+		if err := nightly.Run(ctx, at, 4*time.Hour); err != nil {
+			log.Fatal(err)
+		}
+	}
+
+	full := Routes(store, feeds, ai, nightly)
 	srv := &http.Server{Addr: addr, Handler: full, ReadHeaderTimeout: 10 * time.Second}
 	if door := os.Getenv("FRONT_DOOR_ADDR"); door != "" { // see public.go
 		front := &http.Server{Addr: door, Handler: FrontDoor(full, PublicRoutes(store)), ReadHeaderTimeout: 10 * time.Second}

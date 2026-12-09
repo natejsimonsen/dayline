@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"embed"
@@ -14,6 +15,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 )
 
 //go:embed web
@@ -24,7 +26,7 @@ const pageSize = 60
 // userError is a failure worth showing to the person, as opposed to a bug.
 type userError struct{ error }
 
-func Routes(store *Store, feeds *Feeds, ai *AI) http.Handler {
+func Routes(store *Store, feeds *Feeds, ai *AI, nightly *Nightly) http.Handler {
 	mux := http.NewServeMux()
 
 	api := func(pattern string, fn apiFunc) { mux.HandleFunc(pattern, serveJSON(fn)) }
@@ -145,6 +147,17 @@ func Routes(store *Store, feeds *Feeds, ai *AI) http.Handler {
 	})
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") })
+
+	// Starts the nightly check now: curl -X POST localhost:8090/api/nightly?limit=5
+	api("POST /api/nightly", func(r *http.Request) (any, error) {
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 4*time.Hour)
+		go func() {
+			defer cancel()
+			nightly.Check(untraced(ctx), limit)
+		}()
+		return nil, nil
+	})
 
 	api("POST /api/browser-error", browserError)
 	mux.Handle("GET /metrics", metricsHandler(store))
