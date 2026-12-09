@@ -62,9 +62,6 @@ Back up the database (from the server; stops it for a moment so the copy is clea
 
 Articles are kept forever. Removing a feed deletes its articles, saved ones included.
 
-## Fonts
+## Font
 
-[Schibsted Grotesk](https://github.com/schibsted/schibsted-grotesk) for the interface,
-[Bodoni Moda](https://github.com/indestructible-type/Bodoni) for article titles and
-[Newsreader](https://github.com/productiontype/Newsreader) for reading. All are under the
-SIL Open Font License.
+[Figtree](https://github.com/erikdkennedy/figtree), under the SIL Open Font License.

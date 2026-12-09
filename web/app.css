@@ -1,7 +1,5 @@
-@font-face { font-family: Schibsted; src: url(/fonts/schibsted-grotesk-wght-normal.woff2); font-weight: 400 900; font-display: swap; }
-@font-face { font-family: Newsreader; src: url(/fonts/newsreader-opsz-normal.woff2); font-weight: 200 800; font-display: swap; }
-@font-face { font-family: Newsreader; src: url(/fonts/newsreader-opsz-italic.woff2); font-weight: 200 800; font-style: italic; font-display: swap; }
-@font-face { font-family: Bodoni; src: url(/fonts/bodoni-moda-opsz-normal.woff2); font-weight: 400 900; font-display: swap; }
+@font-face { font-family: Figtree; src: url(/fonts/figtree-normal.woff2); font-weight: 300 900; font-display: swap; }
+@font-face { font-family: Figtree; src: url(/fonts/figtree-italic.woff2); font-weight: 300 900; font-style: italic; font-display: swap; }
 
 /* Colors: light-dark(day, night). The sky itself is in app.js. */
 :root {
@@ -13,9 +11,7 @@
   --faint: light-dark(#d5d9ea, #343958);
   --error: light-dark(#a92f3d, #ff9c9c);
   --heart: light-dark(#e0315c, #ff5f86);
-  --ui: Schibsted, system-ui, sans-serif;
-  --read: Newsreader, Georgia, serif;
-  --title: Bodoni, Georgia, serif;
+  --ui: Figtree, system-ui, sans-serif;
   --gutter: clamp(16px, 5vw, 48px);
 }
 :root[data-theme="light"] { color-scheme: light; }
@@ -117,12 +113,12 @@ button:disabled { opacity: .5; cursor: default; }
 .actions .primary:hover { color: var(--bg); opacity: .9; }
 
 /* ---- reader */
-#reader article { max-width: calc(38em * 1.2 + var(--gutter) * 2); margin-inline: auto; padding: calc(76px + env(safe-area-inset-top)) var(--gutter) 120px; }
+#reader article { max-width: calc(640px + var(--gutter) * 2); margin-inline: auto; padding: calc(76px + env(safe-area-inset-top)) var(--gutter) 120px; }
 #reader .meta { display: flex; flex-wrap: wrap; gap: 2px 18px; color: var(--soft); }
 #reader .meta a { color: var(--ink); font-weight: 600; }
-#r-title { font: 400 clamp(38px, 6vw, 56px)/1.04 var(--title); letter-spacing: -.022em; margin: 10px 0 30px; text-wrap: balance; outline: 0; }
+#r-title { font: 650 clamp(32px, 5vw, 46px)/1.1 var(--ui); letter-spacing: -.028em; margin: 10px 0 30px; text-wrap: balance; outline: 0; }
 #r-title a:hover { text-decoration: underline; text-decoration-color: var(--sky); text-decoration-thickness: .08em; text-underline-offset: .12em; }
-#r-body { font: 400 21px/1.58 var(--read); }
+#r-body { font: 400 19px/1.65 var(--ui); }
 #r-body > :first-child { margin-top: 0; }
 #r-body p, #r-body ul, #r-body ol, #r-body dl { margin: 0 0 1.1em; }
 #r-body ul, #r-body ol { padding-left: 1.3em; }
@@ -132,7 +128,7 @@ button:disabled { opacity: .5; cursor: default; }
 #r-body a:hover { background: color-mix(in srgb, var(--sky) 25%, transparent); }
 #r-body :is(img, video) { max-width: 100%; height: auto; border-radius: 10px; }
 #r-body figure { margin: 1.8em 0; }
-#r-body figcaption, #r-body small { font: 14px/1.5 var(--ui); color: var(--soft); margin-top: 8px; }
+#r-body figcaption, #r-body small { font-size: 14px; line-height: 1.5; color: var(--soft); margin-top: 8px; }
 #r-body blockquote { margin: 1.6em 0; padding-left: 1.2em; border-left: 5px solid var(--sky); color: var(--soft); }
 #r-body pre { overflow-x: auto; background: var(--raised); padding: 16px 18px; border-radius: 10px; font-size: 14.5px; line-height: 1.55; overflow-wrap: normal; }
 #r-body :is(code, kbd) { font-family: ui-monospace, Menlo, monospace; font-size: .86em; }
@@ -198,7 +194,7 @@ body.dropping::after { content: "Drop to add feeds"; position: fixed; inset: 12p
   .row { grid-template-columns: 1fr; }
   .row .source { max-width: none; font-size: 13.5px; }
   .day, .row { padding-left: 18px; }
-  #r-body { font-size: 20px; }
+  #r-body { font-size: 18px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after, ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; transition: none !important; }
