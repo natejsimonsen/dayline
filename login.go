@@ -319,8 +319,9 @@ func (l *Login) setUp(w http.ResponseWriter, r *http.Request) {
 	l.setupState, l.setupUntil = state, time.Now().Add(time.Hour)
 	l.mu.Unlock()
 	manifest, err := json.Marshal(map[string]any{
-		"name": "Dayline " + state[:6], // has to be unlike any other app's
+		"name": "Dayline " + hashOf(state)[:6], // has to be unlike any other app's
 		"url":  l.address, "redirect_url": l.address + "/auth/github/created", "callback_urls": []string{l.callback("github")},
+		"hook_attributes":     map[string]any{"url": l.address, "active": false},
 		"public":              true, // or only the owner could sign in
 		"default_permissions": map[string]string{}, "default_events": []string{},
 	})
