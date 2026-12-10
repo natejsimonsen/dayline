@@ -111,7 +111,7 @@ func setLoginCookie(w http.ResponseWriter, value string, seconds int) {
 func (l *Login) start(w http.ResponseWriter, r *http.Request) {
 	way := r.PathValue("way")
 	app, ok := l.app(way)
-	if !ok || slowDown(r, "join", 30) != nil {
+	if !ok {
 		http.Redirect(w, r, "/#/sign-in-failed", http.StatusSeeOther)
 		return
 	}
