@@ -154,6 +154,19 @@ func Routes(store *Store, feeds *Feeds, ai *AI, nightly *Nightly) http.Handler {
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") })
 
+	api("GET /api/groups", func(r *http.Request) (any, error) { return listGroups(store, r) })
+
+	// Sorts articles into groups now: curl -X POST localhost:8090/api/groups?limit=50
+	api("POST /api/groups", func(r *http.Request) (any, error) {
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 4*time.Hour)
+		go func() {
+			defer cancel()
+			nightly.SortIntoGroups(untraced(ctx), limit)
+		}()
+		return nil, nil
+	})
+
 	// Starts the nightly check now: curl -X POST localhost:8090/api/nightly?limit=5
 	api("POST /api/nightly", func(r *http.Request) (any, error) {
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
@@ -201,6 +214,18 @@ func serveJSON(fn apiFunc) http.HandlerFunc {
 	}
 }
 
+// listGroups returns the groups that have something in them.
+func listGroups(store *Store, r *http.Request) ([]Group, error) {
+	sizes, err := store.GroupSizes(r.Context())
+	out := []Group{}
+	for _, g := range groups {
+		if sizes[g.ID] > 0 {
+			out = append(out, g)
+		}
+	}
+	return out, err
+}
+
 type itemPage struct {
 	Items    []Item `json:"items"`
 	NewestID int64  `json:"newestId"`
@@ -215,7 +240,7 @@ func listItems(store *Store, r *http.Request, view string) (itemPage, error) {
 		return itemPage{}, err
 	}
 	items, err := store.Items(r.Context(), ItemQuery{
-		View: view, FeedID: num("feed"), Search: q.Get("q"), Since: num("since"),
+		View: view, FeedID: num("feed"), Search: q.Get("q"), Since: num("since"), Group: q.Get("group"),
 		BeforeTime: num("beforeTime"), BeforeID: num("beforeId"), Limit: pageSize,
 	})
 	return itemPage{items, newest, len(items) == pageSize}, err

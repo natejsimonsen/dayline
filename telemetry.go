@@ -107,6 +107,7 @@ func init() {
 		fullTexts.WithLabelValues(r)
 		aiSeconds.WithLabelValues("writer", r)
 		aiSeconds.WithLabelValues("check", r)
+		aiSeconds.WithLabelValues("group", r)
 	}
 }
 
@@ -129,11 +130,12 @@ var (
 	descLikes    = prometheus.NewDesc("dayline_favorites", "Liked articles.", nil, nil)
 	descLabeled  = prometheus.NewDesc("dayline_ai_labeled", "Articles with an AI label.", nil, nil)
 	descWaiting  = prometheus.NewDesc("dayline_ai_unchecked", "Articles not yet checked for AI writing.", nil, nil)
+	descGroup    = prometheus.NewDesc("dayline_group_articles", "Articles in each group.", []string{"group"}, nil)
 	descDBBytes  = prometheus.NewDesc("dayline_database_bytes", "Size of the database.", nil, nil)
 )
 
 func (l library) Describe(ch chan<- *prometheus.Desc) {
-	for _, d := range []*prometheus.Desc{descFeedUp, descUnread, descArticles, descNewest, descLikes, descLabeled, descWaiting, descDBBytes} {
+	for _, d := range []*prometheus.Desc{descFeedUp, descUnread, descArticles, descNewest, descLikes, descLabeled, descWaiting, descGroup, descDBBytes} {
 		ch <- d
 	}
 }
@@ -170,6 +172,11 @@ func (l library) Collect(ch chan<- prometheus.Metric) {
 	}
 	if ids, err := l.store.Unchecked(ctx, chatGPT); err == nil {
 		gauge(descWaiting, float64(len(ids)))
+	}
+	if sizes, err := l.store.GroupSizes(ctx); err == nil {
+		for _, g := range groups {
+			gauge(descGroup, float64(sizes[g.ID]), g.Name)
+		}
 	}
 	if n, err := l.store.Bytes(ctx); err == nil {
 		gauge(descDBBytes, float64(n))

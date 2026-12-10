@@ -21,7 +21,8 @@ type Nightly struct {
 	store   *Store
 	feeds   *Feeds
 	ai      *AI
-	running sync.Mutex
+	running sync.Mutex // Check
+	sorting sync.Mutex // SortIntoGroups
 }
 
 // Run starts a check at the same time every day, such as "02:00", and stops it
@@ -44,6 +45,7 @@ func (n *Nightly) Run(ctx context.Context, at string, lasting time.Duration) err
 			case <-time.After(time.Until(next)):
 			}
 			night, cancel := context.WithTimeout(ctx, lasting)
+			n.SortIntoGroups(night, 0)
 			n.Check(night, 0)
 			cancel()
 		}

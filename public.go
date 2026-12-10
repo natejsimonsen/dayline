@@ -35,6 +35,8 @@ func PublicRoutes(store *Store) http.Handler {
 		return out, err
 	}))
 
+	mux.HandleFunc("GET /api/groups", serveJSON(func(r *http.Request) (any, error) { return listGroups(store, r) }))
+
 	mux.HandleFunc("GET /api/items", serveJSON(func(r *http.Request) (any, error) {
 		view := r.URL.Query().Get("view")
 		if view != "saved" {

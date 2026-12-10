@@ -6,6 +6,7 @@
 //	public.go the view-only copy for people outside your tailnet
 //	telemetry.go metrics, traces and logs
 //	nightly.go checks new articles for AI writing while you sleep
+//	groups.go the subjects articles are sorted into
 //	ai.go     questions for a local AI model
 //	api.go    HTTP routes
 //	web/      the interface (plain HTML, CSS and JS, embedded in the binary)
@@ -70,9 +71,11 @@ func main() {
 
 	feeds := NewFeeds(store, os.Getenv("ALLOW_PRIVATE_FEEDS") == "1")
 	ai := NewAI(store, feeds, os.Getenv("OLLAMA_URL"), env("OLLAMA_MODEL", "gemma4:12b"))
+	nightly := &Nightly{store: store, feeds: feeds, ai: ai}
 	go func() {
 		for {
 			feeds.RefreshAll(ctx)
+			go nightly.SortIntoGroups(ctx, 20) // new arrivals; the rest wait for night
 			select {
 			case <-ctx.Done():
 				return
@@ -81,7 +84,6 @@ func main() {
 		}
 	}()
 
-	nightly := &Nightly{store: store, feeds: feeds, ai: ai}
 	if at := os.Getenv("NIGHTLY_AT"); at != "" && ai.url != "" {
 		if err := nightly.Run(ctx, at, 4*time.Hour); err != nil {
 			log.Fatal(err)

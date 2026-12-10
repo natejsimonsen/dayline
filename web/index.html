@@ -54,12 +54,13 @@
     <main id="list-page">
       <span id="crumb"></span>
       <nav id="ranges" aria-label="Published within" hidden>
-        <a href="#/all">All</a>
-        <a href="#/all/today">Today</a>
-        <a href="#/all/week">Week</a>
-        <a href="#/all/month">Month</a>
-        <a href="#/all/year">Year</a>
+        <a data-range="">All</a>
+        <a data-range="today">Today</a>
+        <a data-range="week">Week</a>
+        <a data-range="month">Month</a>
+        <a data-range="year">Year</a>
       </nav>
+      <nav id="groups" aria-label="Groups" hidden></nav>
       <section id="continue" aria-labelledby="continue-title" hidden></section>
       <div id="list"></div>
       <div id="sentinel"></div>
@@ -70,7 +71,7 @@
       <div id="progress" aria-hidden="true"></div>
       <span id="percent" aria-hidden="true" hidden></span>
       <article>
-        <p class="meta"><a id="r-feed"></a><time id="r-time"></time><button id="r-ai" class="ai-label" title="Reads like AI wrote it. A guess, not proof" hidden>AI</button></p>
+        <p class="meta"><a id="r-feed"></a><time id="r-time"></time><a id="r-group"></a><button id="r-ai" class="ai-label" title="Reads like AI wrote it. A guess, not proof" hidden>AI</button></p>
         <h1 id="r-title" tabindex="-1"></h1>
         <div id="r-media"></div>
         <div id="r-body"></div>

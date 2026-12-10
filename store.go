@@ -56,6 +56,10 @@ CREATE TABLE IF NOT EXISTS progress ( -- how far into an article you've read
 	percent INTEGER NOT NULL,
 	at      INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS item_groups (
+	item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+	grp     TEXT NOT NULL -- an id from groups.go
+);
 -- Earlier versions stored date-only posts at midnight UTC; see convert in feeds.go.
 UPDATE items SET published = published + 43200 WHERE published % 86400 = 0;
 CREATE INDEX IF NOT EXISTS items_by_date ON items (published DESC, id DESC);
@@ -89,6 +93,7 @@ type Item struct {
 	Saved     bool      `json:"saved"`
 	Progress  *Progress `json:"progress,omitempty"`
 	LooksAI   bool      `json:"looksAI,omitempty"` // scored above labelAbove
+	Group     string    `json:"group,omitempty"`   // an id from groups.go
 }
 
 // Progress is your place in an article.
@@ -210,6 +215,55 @@ func (s *Store) Unchecked(ctx context.Context, since time.Time) ([]int64, error)
 	return ids, rows.Err()
 }
 
+// Ungrouped lists articles that aren't in one of today's groups, newest first.
+func (s *Store) Ungrouped(ctx context.Context) ([]int64, error) {
+	known, err := json.Marshal(groupIDs())
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id FROM items WHERE id NOT IN
+			(SELECT item_id FROM item_groups WHERE grp IN (SELECT value FROM json_each(?)))
+		ORDER BY published DESC`, string(known))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+func (s *Store) SetGroup(ctx context.Context, itemID int64, group string) error {
+	_, err := s.db.ExecContext(ctx, `INSERT OR REPLACE INTO item_groups (item_id, grp) VALUES (?, ?)`, itemID, group)
+	return err
+}
+
+// GroupSizes counts the articles in each group.
+func (s *Store) GroupSizes(ctx context.Context) (map[string]int, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT grp, COUNT(*) FROM item_groups GROUP BY grp`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	sizes := map[string]int{}
+	for rows.Next() {
+		var group string
+		var n int
+		if err := rows.Scan(&group, &n); err != nil {
+			return nil, err
+		}
+		sizes[group] = n
+	}
+	return sizes, rows.Err()
+}
+
 // Labeled counts articles with an AI label.
 func (s *Store) Labeled(ctx context.Context) (n int, err error) {
 	err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM ai_checks WHERE score > ?`, labelAbove).Scan(&n)
@@ -288,6 +342,7 @@ func (s *Store) SaveItems(ctx context.Context, feedID int64, items []Item, readB
 type ItemQuery struct {
 	View   string // "unread", "saved", "reading" (started but not finished), or anything else for all
 	FeedID int64  // 0 for every feed
+	Group  string // "" for every group
 	Search string
 	Since  int64 // unix seconds; 0 for no limit
 	// Cursor: the last item of the previous page. Zero values start at the top.
@@ -312,6 +367,9 @@ func (s *Store) Items(ctx context.Context, q ItemQuery) ([]Item, error) {
 	if q.FeedID != 0 {
 		where, args = append(where, "i.feed_id = ?"), append(args, q.FeedID)
 	}
+	if q.Group != "" {
+		where, args = append(where, "g.grp = ?"), append(args, q.Group)
+	}
 	if q.Since != 0 {
 		where, args = append(where, "i.published >= ?"), append(args, q.Since)
 	}
@@ -326,9 +384,9 @@ func (s *Store) Items(ctx context.Context, q ItemQuery) ([]Item, error) {
 	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT i.id, i.feed_id, f.title, i.url, i.title, i.published, i.read, i.saved, COALESCE(c.score, 0) > ?,
-		       COALESCE(p.block, 0), COALESCE(p.percent, 0), COALESCE(p.at, 0)
+		       COALESCE(p.block, 0), COALESCE(p.percent, 0), COALESCE(p.at, 0), COALESCE(g.grp, '')
 		FROM items i JOIN feeds f ON f.id = i.feed_id LEFT JOIN ai_checks c ON c.item_id = i.id
-		LEFT JOIN progress p ON p.item_id = i.id
+		LEFT JOIN progress p ON p.item_id = i.id LEFT JOIN item_groups g ON g.item_id = i.id
 		WHERE `+strings.Join(where, " AND ")+`
 		ORDER BY `+order+` LIMIT ?`, append(args, q.Limit)...)
 	if err != nil {
@@ -339,7 +397,7 @@ func (s *Store) Items(ctx context.Context, q ItemQuery) ([]Item, error) {
 	for rows.Next() {
 		var it Item
 		var p Progress
-		if err := rows.Scan(&it.ID, &it.FeedID, &it.FeedTitle, &it.URL, &it.Title, &it.Published, &it.Read, &it.Saved, &it.LooksAI, &p.Block, &p.Percent, &p.At); err != nil {
+		if err := rows.Scan(&it.ID, &it.FeedID, &it.FeedTitle, &it.URL, &it.Title, &it.Published, &it.Read, &it.Saved, &it.LooksAI, &p.Block, &p.Percent, &p.At, &it.Group); err != nil {
 			return nil, err
 		}
 		if p.At > 0 {
@@ -355,12 +413,12 @@ func (s *Store) Item(ctx context.Context, id int64) (it Item, err error) {
 	err = s.db.QueryRowContext(ctx, `
 		SELECT i.id, i.feed_id, f.title, i.url, i.title, i.author, i.content, i.full_content,
 		       i.audio_url, i.published, i.read, i.saved, COALESCE(c.score, 0) > ?,
-		       COALESCE(p.block, 0), COALESCE(p.percent, 0), COALESCE(p.at, 0)
+		       COALESCE(p.block, 0), COALESCE(p.percent, 0), COALESCE(p.at, 0), COALESCE(g.grp, '')
 		FROM items i JOIN feeds f ON f.id = i.feed_id LEFT JOIN ai_checks c ON c.item_id = i.id
-		LEFT JOIN progress p ON p.item_id = i.id
+		LEFT JOIN progress p ON p.item_id = i.id LEFT JOIN item_groups g ON g.item_id = i.id
 		WHERE i.id = ?`, labelAbove, id).
 		Scan(&it.ID, &it.FeedID, &it.FeedTitle, &it.URL, &it.Title, &it.Author, &it.Content, &it.Full,
-			&it.AudioURL, &it.Published, &it.Read, &it.Saved, &it.LooksAI, &p.Block, &p.Percent, &p.At)
+			&it.AudioURL, &it.Published, &it.Read, &it.Saved, &it.LooksAI, &p.Block, &p.Percent, &p.At, &it.Group)
 	if p.At > 0 {
 		it.Progress = &p
 	}
