@@ -20,6 +20,8 @@ services:
       OWNER_NAME: ${OWNER_NAME:-}
       OWNER_LOGIN: ${OWNER_LOGIN:-} # your Tailscale login; only it gets full control
       PUBLIC_URL: ${PUBLIC_URL:-} # where invitations point
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-} # for signing in with Google
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
       FRONT_DOOR_ADDR: ":8092"
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-} # from .deploy.env; empty sends no traces
       OLLAMA_URL: ${OLLAMA_URL:-} # from .deploy.env; empty turns AI off

@@ -4,6 +4,7 @@
 //	store.go  SQLite: every query lives here
 //	feeds.go  fetching, parsing and discovering feeds
 //	people.go friends: invitations, sign-in, comments and chat
+//	login.go  signing in with Google or GitHub
 //	public.go the view-only copy for people outside your tailnet
 //	telemetry.go metrics, traces and logs
 //	nightly.go checks new articles for AI writing while you sleep
@@ -96,10 +97,14 @@ func main() {
 			log.Fatal(err)
 		}
 	}
-	app := Routes(store, feeds, ai, nightly)
+	login, err := NewLogin(ctx, store)
+	if err != nil {
+		log.Fatal(err)
+	}
+	app := Routes(store, feeds, ai, nightly, login)
 	srv := &http.Server{Addr: addr, Handler: AsOwner(app), ReadHeaderTimeout: 10 * time.Second}
 	if door := os.Getenv("FRONT_DOOR_ADDR"); door != "" { // see public.go
-		front := &http.Server{Addr: door, Handler: FrontDoor(store, app, PublicRoutes(store), os.Getenv("OWNER_LOGIN")), ReadHeaderTimeout: 10 * time.Second}
+		front := &http.Server{Addr: door, Handler: FrontDoor(store, app, PublicRoutes(store, login), os.Getenv("OWNER_LOGIN")), ReadHeaderTimeout: 10 * time.Second}
 		defer front.Close()
 		go func() {
 			if err := front.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {

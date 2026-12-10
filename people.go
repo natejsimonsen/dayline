@@ -144,11 +144,11 @@ func slowDown(r *http.Request, what string, perMinute int) error {
 
 // ---- routes
 
-func peopleRoutes(mux *http.ServeMux, store *Store, api, ownerAPI func(string, apiFunc)) {
+func peopleRoutes(mux *http.ServeMux, store *Store, login *Login, api, ownerAPI func(string, apiFunc)) {
 	api("GET /api/me", func(r *http.Request) (any, error) {
 		people, err := store.People(r.Context())
 		return map[string]any{
-			"id": viewer(r.Context()), "owner": viewer(r.Context()) == ownerID, "people": people,
+			"id": viewer(r.Context()), "owner": viewer(r.Context()) == ownerID, "people": people, "ways": login.ways(), // of signing in
 			"address": os.Getenv("PUBLIC_URL"), // where invitations point
 		}, err
 	})
@@ -169,6 +169,9 @@ func peopleRoutes(mux *http.ServeMux, store *Store, api, ownerAPI func(string, a
 	api("POST /api/me/link", func(r *http.Request) (any, error) {
 		if viewer(r.Context()) == ownerID {
 			return nil, userError{errors.New("you're signed in wherever Tailscale is")}
+		}
+		if len(login.ways()) > 0 {
+			return nil, userError{errors.New("sign in the same way on your other device")}
 		}
 		if err := slowDown(r, "link", 5); err != nil {
 			return nil, err

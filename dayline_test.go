@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -133,7 +135,7 @@ func TestPagingAndState(t *testing.T) {
 
 func TestAPI(t *testing.T) {
 	store, feeds := setup(t)
-	h := AsOwner(Routes(store, feeds, NewAI(store, feeds, "", ""), &Nightly{}))
+	h := AsOwner(Routes(store, feeds, NewAI(store, feeds, "", ""), &Nightly{}, nil))
 	do := func(method, path, body string, header ...string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
 		for i := 0; i < len(header); i += 2 {
@@ -216,7 +218,7 @@ func TestStrangersCanOnlyRead(t *testing.T) {
 	store.SaveItems(me(t), id, []Item{{GUID: "a", Title: "a", Content: "x", Published: time.Now().Unix()}})
 	yes := true
 	store.SetState(me(t), []int64{1}, &yes, nil)
-	door := FrontDoor(store, Routes(store, feeds, NewAI(store, feeds, "", ""), &Nightly{}), PublicRoutes(store), "")
+	door := FrontDoor(store, Routes(store, feeds, NewAI(store, feeds, "", ""), &Nightly{}, nil), PublicRoutes(store, nil), "")
 	do := func(method, path string, header ...string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, strings.NewReader(`{"ids":[1],"saved":true}`))
 		for i := 0; i < len(header); i += 2 {
@@ -263,7 +265,7 @@ func TestMetrics(t *testing.T) {
 	store, feeds := setup(t)
 	store.AddFeed(me(t), "https://example.com/a?key=SECRET", "Same", "")
 	store.AddFeed(me(t), "https://example.com/b", "Same", "") // equal titles must not break collection
-	h := AsOwner(Routes(store, feeds, NewAI(store, feeds, "", ""), &Nightly{}))
+	h := AsOwner(Routes(store, feeds, NewAI(store, feeds, "", ""), &Nightly{}, nil))
 	get := func(path string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
@@ -315,7 +317,7 @@ func TestNightlyLabels(t *testing.T) {
 		t.Error("open article lost its label")
 	}
 	w := httptest.NewRecorder()
-	PublicRoutes(store).ServeHTTP(w, httptest.NewRequest("GET", "/api/items", nil))
+	PublicRoutes(store, nil).ServeHTTP(w, httptest.NewRequest("GET", "/api/items", nil))
 	if strings.Contains(w.Body.String(), "looksAI") {
 		t.Error("labels are public")
 	}
@@ -325,7 +327,7 @@ func TestProgress(t *testing.T) {
 	store, feeds := setup(t)
 	id, _, _ := store.AddFeed(me(t), "https://example.com/f", "F", "")
 	store.SaveItems(me(t), id, []Item{{GUID: "a", Published: time.Now().Unix()}})
-	h := AsOwner(Routes(store, feeds, NewAI(store, feeds, "", ""), &Nightly{}))
+	h := AsOwner(Routes(store, feeds, NewAI(store, feeds, "", ""), &Nightly{}, nil))
 	save := func(body string) int {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest("POST", "/api/items/state", strings.NewReader(body)))
@@ -356,7 +358,7 @@ func TestProgress(t *testing.T) {
 	}
 	for _, path := range []string{"/api/items/1", "/api/items", "/api/items?view=reading"} {
 		w := httptest.NewRecorder()
-		PublicRoutes(store).ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		PublicRoutes(store, nil).ServeHTTP(w, httptest.NewRequest("GET", path, nil))
 		if w.Code != 200 || strings.Contains(w.Body.String(), "progress") {
 			t.Error("progress is public at", path)
 		}
@@ -461,7 +463,7 @@ func TestReadView(t *testing.T) {
 
 func TestFriends(t *testing.T) {
 	store, feeds := setup(t)
-	door := FrontDoor(store, Routes(store, feeds, NewAI(store, feeds, "", ""), &Nightly{}), PublicRoutes(store), "me@example.com")
+	door := FrontDoor(store, Routes(store, feeds, NewAI(store, feeds, "", ""), &Nightly{}, nil), PublicRoutes(store, nil), "me@example.com")
 	do := func(method, path, body string, header ...string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
 		for i := 0; i < len(header); i += 2 {
@@ -624,5 +626,194 @@ func TestFriendLimits(t *testing.T) {
 	}
 	if err == nil {
 		t.Fatal("friends aren't slowed down")
+	}
+}
+
+func TestLogin(t *testing.T) {
+	for _, way := range []string{"google", "github"} {
+		t.Run(way, func(t *testing.T) { testLogin(t, way) })
+	}
+}
+
+func testLogin(t *testing.T, way string) {
+	store, feeds := setup(t)
+	claims := map[string]any{} // what Google says
+	githubID := 7              // what GitHub says
+	githubToken := "tok"
+	var sent url.Values
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.ParseForm()
+		switch r.URL.Path {
+		case "/google":
+			sent = r.PostForm
+			body, _ := json.Marshal(claims)
+			json.NewEncoder(w).Encode(map[string]string{"id_token": "x." + base64.RawURLEncoding.EncodeToString(body) + ".x"})
+		case "/github":
+			sent = r.PostForm
+			json.NewEncoder(w).Encode(map[string]string{"access_token": githubToken})
+		case "/user":
+			if r.Header.Get("Authorization") != "Bearer tok" {
+				w.WriteHeader(401)
+			}
+			json.NewEncoder(w).Encode(map[string]int{"id": githubID})
+		case "/app-manifests/new/conversions":
+			fmt.Fprint(w, `{"client_id": "client", "client_secret": "shh", "owner": {"id": 42}}`)
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	t.Cleanup(fake.Close)
+	l := &Login{store: store, address: "https://me.example", ownerEmail: "owner@example.com", urls: loginURLs{
+		"https://there.example/google", fake.URL + "/google", "https://there.example/github", fake.URL + "/github", fake.URL, "https://there.example/new"}}
+	door := FrontDoor(store, Routes(store, feeds, NewAI(store, feeds, "", ""), &Nightly{}, l), PublicRoutes(store, l), "owner@example.com")
+	owner := &http.Cookie{}
+	get := func(path string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", path, nil)
+		for _, c := range cookies {
+			if c == owner {
+				r.Header.Set("Tailscale-User-Login", "owner@example.com")
+			} else {
+				r.AddCookie(c)
+			}
+		}
+		w := httptest.NewRecorder()
+		door.ServeHTTP(w, r)
+		return w
+	}
+
+	// Before it's set up, there's no way in here.
+	if to := get("/auth/" + way).Header().Get("Location"); to != "/#/sign-in-failed" {
+		t.Fatal(to)
+	}
+	if way == "google" {
+		l.google = app{"client", "shh"}
+	} else {
+		if w := get("/setup/github"); w.Code != 404 {
+			t.Fatal("a stranger could set up GitHub", w.Code)
+		}
+		if to := get("/auth/github/created?code=new&state=").Header().Get("Location"); to != "/#/github-failed" {
+			t.Fatal("a stranger could install their own GitHub app", to)
+		}
+		page := get("/setup/github", owner).Body.String()
+		_, after, _ := strings.Cut(page, "?state=")
+		state, _, _ := strings.Cut(after, `"`)
+		if len(state) != 43 || !strings.Contains(page, "https://me.example/auth/github/callback") {
+			t.Fatal(page)
+		}
+		if to := get("/auth/github/created?code=new&state=wrong").Header().Get("Location"); to != "/#/github-failed" {
+			t.Fatal("wrong state accepted", to)
+		}
+		if to := get("/auth/github/created?code=new&state=" + state).Header().Get("Location"); to != "/#/github-ready" {
+			t.Fatal("setup failed", to)
+		}
+		if to := get("/auth/github/created?code=new&state=" + state).Header().Get("Location"); to != "/#/github-failed" {
+			t.Fatal("setup state worked twice", to)
+		}
+		again, err := NewLogin(t.Context(), store) // it's remembered
+		if err != nil || again.github.secret != "shh" || again.githubUser != "42" {
+			t.Fatal(again.github, again.githubUser, err)
+		}
+	}
+
+	// trip goes there and back, and returns where it ended up and any session.
+	trip := func(invite string, change func(back url.Values)) (string, *http.Cookie) {
+		t.Helper()
+		w := get("/auth/" + way + "?invite=" + invite)
+		to, _ := url.Parse(w.Header().Get("Location"))
+		if to.Host != "there.example" || to.Query().Get("redirect_uri") != "https://me.example/auth/"+way+"/callback" {
+			t.Fatal("sent to", to)
+		}
+		clear(claims)
+		for k, v := range map[string]any{"iss": "https://accounts.google.com", "aud": "client", "exp": time.Now().Add(time.Hour).Unix(),
+			"nonce": to.Query().Get("nonce"), "sub": "sam", "email": "sam@example.com", "email_verified": true} {
+			claims[k] = v
+		}
+		githubID, githubToken = 7, "tok"
+		back := url.Values{"state": {to.Query().Get("state")}, "code": {"abc"}}
+		if change != nil {
+			change(back)
+		}
+		done := get("/auth/"+way+"/callback?"+back.Encode(), w.Result().Cookies()...)
+		for _, c := range done.Result().Cookies() {
+			if c.Name == cookieName && c.MaxAge > 0 {
+				return done.Header().Get("Location"), c
+			}
+		}
+		return done.Header().Get("Location"), nil
+	}
+	who := func(c *http.Cookie) (me struct {
+		ID    int64
+		Owner bool
+	}) {
+		json.Unmarshal(get("/api/me", c).Body.Bytes(), &me)
+		return me
+	}
+
+	if to, c := trip("", nil); to != "/#/not-invited" || c != nil {
+		t.Fatal("got in without an invitation", to)
+	}
+	if to, c := trip("made-up", nil); to != "/#/not-invited" || c != nil {
+		t.Fatal("got in with a made-up invitation", to)
+	}
+	sam, _ := store.AddPerson(me(t), "Sam")
+	out, _ := newLink(me(t), store, sam)
+	invite := out.(map[string]string)["token"]
+
+	bad := map[string]func(url.Values){
+		"wrong state": func(b url.Values) { b.Set("state", "x") },
+		"no state":    func(b url.Values) { b.Del("state") },
+		"cancelled":   func(b url.Values) { b.Del("code") },
+	}
+	if way == "google" {
+		bad["another site's"] = func(url.Values) { claims["aud"] = "other" }
+		bad["not google's"] = func(url.Values) { claims["iss"] = "https://evil.example" }
+		bad["expired"] = func(url.Values) { claims["exp"] = 1 }
+		bad["replayed"] = func(url.Values) { claims["nonce"] = "old" }
+		bad["nobody's"] = func(url.Values) { claims["sub"] = "" }
+	} else {
+		bad["refused"] = func(url.Values) { githubToken = "" }
+		bad["wrong token"] = func(url.Values) { githubToken = "nope" }
+		bad["nobody's"] = func(url.Values) { githubID = 0 }
+	}
+	for name, change := range bad {
+		if to, c := trip(invite, change); to != "/#/sign-in-failed" || c != nil {
+			t.Errorf("%s identity accepted: %s", name, to)
+		}
+	}
+
+	to, c := trip(invite, nil)
+	if to != "/#/signed-in" || c == nil || who(c).ID != sam || who(c).Owner {
+		t.Fatal("invited friend couldn't get in", to, c)
+	}
+	if sent.Get("client_secret") != "shh" || sent.Get("code_verifier") == "" {
+		t.Fatal(sent)
+	}
+	if to, c := trip("", nil); to != "/#/signed-in" || who(c).ID != sam { // a second device
+		t.Fatal("friend couldn't come back", to)
+	}
+	if to, c := trip(invite, func(url.Values) { claims["sub"], githubID = "eve", 8 }); to != "/#/not-invited" || c != nil {
+		t.Fatal("invitation used twice", to)
+	}
+
+	// The owner's own account.
+	if _, c := trip("", func(url.Values) {
+		claims["sub"], claims["email"], claims["email_verified"] = "me", "Owner@example.com", false
+		githubID = 43
+	}); c != nil {
+		t.Fatal("someone else became the owner")
+	}
+	if _, c := trip("", func(url.Values) { claims["sub"], claims["email"], githubID = "me", "Owner@example.com", 42 }); c == nil || !who(c).Owner {
+		t.Fatal("owner couldn't get in")
+	}
+
+	// Invitations alone no longer work.
+	r := httptest.NewRequest("POST", "/api/join", strings.NewReader(`{"token":"x"}`))
+	w := httptest.NewRecorder()
+	if door.ServeHTTP(w, r); w.Code != 403 {
+		t.Fatal(w.Code)
+	}
+	store.RemovePerson(me(t), sam)
+	if to, c := trip("", nil); to != "/#/not-invited" || c != nil {
+		t.Fatal("removed friend got back in", to)
 	}
 }

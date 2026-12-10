@@ -62,7 +62,7 @@ async function api(method, path, body) {
   } catch {
     throw Object.assign(new Error("Can't reach Dayline. Check your connection or Tailscale"), { offline: true });
   }
-  showPublic(res.headers.has("X-Dayline-Public"));
+  showPublic(res.headers.get("X-Dayline-Public"));
   if (method === "GET") showOffline(res.headers.has("X-Dayline-Saved"));
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || "Something broke on the server");
@@ -71,9 +71,12 @@ async function api(method, path, body) {
 
 // People outside the tailnet get a view-only copy; app.css hides what they can't use.
 let publicView = false;
-function showPublic(is) {
-  publicView = is;
-  document.documentElement.classList.toggle("public", is);
+let ways = []; // of signing in: "google", "github", both or neither
+function showPublic(how) { // how people sign in, or null if you already are
+  publicView = !!how;
+  if (how) ways = how.split(" ").filter((w) => w !== "link");
+  document.documentElement.classList.toggle("public", publicView);
+  document.documentElement.classList.toggle("can-sign-in", publicView && ways.length > 0);
 }
 
 let offline = false;
@@ -823,6 +826,7 @@ const viewHash = () => view.feed ? "#/feed/" + view.feed : view.kind === "unread
 const allHash = (range, group) => "#/all" + (range || group ? "/" + (range || "any") : "") + (group ? "/" + group : "");
 
 const go = attempt(async () => {
+  if (await signInPage()) return;
   if (location.hash.startsWith("#/join/")) return openJoin(location.hash.split("/")[2]);
   const sent = sendPlace();
   const left = current?.id;
@@ -1151,6 +1155,7 @@ function renderThreads() {
 
 function renderPeople() {
   $("#invite").hidden = !me.owner;
+  $("#github-setup").hidden = !me.owner || !me.address || me.ways.includes("github");
   $("#people").replaceChildren(...me.people.map((p) => {
     const mine = p.id === me.id;
     const li = el("li");
@@ -1158,7 +1163,7 @@ function renderPeople() {
     if (p.id !== 1 && me.owner) line.append(el("span", { textContent: p.seen ? "here " + when(p.seen) : "hasn't joined yet" }));
     if (!mine && (me.owner || p.id === 1)) line.append(el("button", { textContent: count(p.feeds, "feed"), onclick: attempt(() => showFeeds(p, li)) }));
     if (me.owner && !mine) {
-      line.append(el("button", { textContent: "New link", onclick: attempt(async () => showLink((await api("POST", `/people/${p.id}/link`)).token, `Send this to ${p.name}. It signs them in once, and works for a week.`)) }));
+      line.append(el("button", { textContent: "New link", onclick: attempt(async () => showLink((await api("POST", `/people/${p.id}/link`)).token, inviteHint(p.name))) }));
       line.append(el("button", { textContent: "Remove", onclick: attempt(async (e) => {
         if (e.target.textContent === "Remove") {
           e.target.textContent = "Really remove?";
@@ -1171,7 +1176,7 @@ function renderPeople() {
       }) }));
     }
     if (mine && !me.owner) {
-      line.append(el("button", { textContent: "Use on another device", onclick: attempt(async () => showLink((await api("POST", "/me/link")).token, "Open this on your other device. It works once, for a week. Don't share it: it signs in as you.")) }));
+      if (!me.ways.length) line.append(el("button", { textContent: "Use on another device", onclick: attempt(async () => showLink((await api("POST", "/me/link")).token, "Open this on your other device. It works once, for a week. Don't share it: it signs in as you.")) }));
       line.append(el("button", { textContent: "Sign out", onclick: attempt(async () => { await fetch("/api/leave", { method: "POST" }); await startOver(); }) }));
     }
     li.append(line);
@@ -1195,6 +1200,11 @@ async function showFeeds(person, li) {
     return el("li", { className: "feed-line" }, el("a", { textContent: f.title }), add);
   })));
   if (!theirs.length) li.querySelector("ul").append(el("li", { className: "hint", textContent: "No feeds yet." }));
+}
+
+function inviteHint(name) {
+  const names = me.ways.map((w) => ({ google: "Google", github: "GitHub" })[w]).join(" or ");
+  return names ? `Send this to ${name}. They'll sign in with ${names}. It works once, for a week.` : `Send this to ${name}. It signs them in once, and works for a week.`;
 }
 
 function showLink(token, hint) {
@@ -1224,9 +1234,10 @@ $("#invite").onsubmit = attempt(async (e) => {
   $("#invite-name").value = "";
   await loadMe();
   showTab("people");
-  showLink(token, `Send this to ${name}. It signs them in once, and works for a week.`);
+  showLink(token, inviteHint(name));
 });
 $("#open-talk").onclick = openTalk;
+$("#sign-in").onclick = () => openJoin("");
 for (const b of document.querySelectorAll("#talk-tabs button")) b.onclick = () => showTab(b.dataset.tab);
 
 // ---- friends: accepting an invitation
@@ -1236,12 +1247,21 @@ function openJoin(token) {
     location.replace("#/");
     return toast(me?.owner ? "That link is for a friend. Send it to them" : "You're already signed in");
   }
-  // Show the articles behind the question.
-  view = { kind: "all", feed: 0, range: "", group: "", q: "" };
-  renderSide();
-  attempt(loadList)();
+  if (token) { // just arrived, so show the articles behind the question
+    view = { kind: "all", feed: 0, range: "", group: "", q: "" };
+    renderSide();
+    attempt(loadList)();
+  }
   const box = $("#join");
   const error = box.querySelector(".error");
+  $("#join-title").textContent = token ? "Join Dayline" : "Sign in";
+  $("#join-account").hidden = !ways.length;
+  $("#join-account p").textContent = token ? "You've been invited. Sign in to get your own feeds and favorites." : "For people who've been invited.";
+  box.querySelector("form").hidden = ways.length > 0;
+  for (const way of ["google", "github"]) {
+    $(`#${way}-link`).hidden = !ways.includes(way);
+    $(`#${way}-link`).href = `/auth/${way}?invite=${encodeURIComponent(token)}`;
+  }
   box.querySelector("form").onsubmit = async (e) => {
     e.preventDefault();
     try {
@@ -1254,7 +1274,32 @@ function openJoin(token) {
   };
   box.onclose = () => { if (location.hash.startsWith("#/join/")) location.replace("#/"); };
   box.showModal();
-  $("#join-name").focus();
+  if (!ways.length) $("#join-name").focus();
+}
+
+// Where Google sends people back to (see google.go).
+async function signInPage() {
+  switch (location.hash) {
+    case "#/signed-in":
+      await startOver();
+      return true;
+    case "#/not-invited":
+      toast("That account isn't invited yet. Ask for a link");
+      break;
+    case "#/github-ready":
+      toast("Friends can now sign in with GitHub");
+      break;
+    case "#/github-failed":
+      toast("GitHub setup didn't finish. Try again");
+      break;
+    case "#/sign-in-failed":
+      toast("Couldn't sign you in. Try again");
+      break;
+    default:
+      return false;
+  }
+  location.replace("#/");
+  return true;
 }
 
 // Forgets everything saved for whoever was here before, and reloads.

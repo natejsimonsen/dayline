@@ -27,7 +27,7 @@ const pageSize = 60
 type userError struct{ error }
 
 // Routes is the full app, for whoever the request's context says is viewing (see as).
-func Routes(store *Store, feeds *Feeds, ai *AI, nightly *Nightly) http.Handler {
+func Routes(store *Store, feeds *Feeds, ai *AI, nightly *Nightly, login *Login) http.Handler {
 	mux := http.NewServeMux()
 
 	// api is open to the owner and friends. ownerAPI is only for the owner.
@@ -42,7 +42,7 @@ func Routes(store *Store, feeds *Feeds, ai *AI, nightly *Nightly) http.Handler {
 		})
 	}
 	ownerAPI := func(pattern string, fn apiFunc) { mux.Handle(pattern, ownerOnly(serveJSON(fn))) }
-	peopleRoutes(mux, store, api, ownerAPI)
+	peopleRoutes(mux, store, login, api, ownerAPI)
 
 	api("GET /api/feeds", func(r *http.Request) (any, error) { return store.Feeds(r.Context()) })
 
@@ -203,6 +203,8 @@ func Routes(store *Store, feeds *Feeds, ai *AI, nightly *Nightly) http.Handler {
 		}()
 		return nil, nil
 	})
+
+	mux.Handle("GET /setup/github", ownerOnly(http.HandlerFunc(login.setUp)))
 
 	api("POST /api/browser-error", browserError)
 	mux.Handle("GET /metrics", ownerOnly(metricsHandler(store)))

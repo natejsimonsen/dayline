@@ -1,3 +1,4 @@
+.env
 .deploy.env
 *.db
 *.db-shm

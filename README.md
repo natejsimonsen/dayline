@@ -43,6 +43,15 @@ that browser in. Friends get their own feeds, favorites and reading place, and e
 can chat and comment on articles. This needs `TAILSCALE_MODE=funnel`, `PUBLIC_URL` (the
 address above) and `OWNER_LOGIN` (your Tailscale login) in `.deploy.env`.
 
+To have friends sign in with GitHub, press "Let friends sign in with GitHub" in Friends.
+
+For Google, create an OAuth client (Web application) at
+[console.cloud.google.com](https://console.cloud.google.com/auth/clients) with the redirect
+address `<PUBLIC_URL>/auth/google/callback`, and put its ID and secret in `.deploy.env`.
+
+With either, friends still need an invitation the first time, and your own account gets
+full control without Tailscale.
+
 **Your own network has no login.** Anyone on your LAN or tailnet can use it, so don't forward
 port 8090 to the internet. To limit it to Tailscale, change that port in
 `compose.yaml` to `127.0.0.1:8090:8090`.
@@ -73,6 +82,7 @@ There is no frontend build step: edit `web/` and restart.
 | `groups.go` | The subjects articles are sorted into. Edit the list to change them |
 | `ai.go` | The About panel: who wrote it, and was it AI |
 | `api.go` | HTTP routes |
+| `login.go` | Signing in with Google or GitHub |
 | `people.go` | Friends: invitations, sign-in, comments and chat |
 | `public.go` | The view-only copy for people outside your tailnet |
 | `web/app.js` | The interface. The sky colors are at the top |

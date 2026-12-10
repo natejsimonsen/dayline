@@ -15,8 +15,8 @@ func AsOwner(next http.Handler) http.Handler {
 // FrontDoor is for the address Tailscale serves, which Tailscale Funnel can
 // also open to the whole internet. It works out who is there:
 //
-//	the owner   signed in to Tailscale as ownerLogin
-//	a friend    has a sign-in cookie, from an invitation (people.go)
+//	the owner   signed in to Tailscale as ownerLogin, or with their own Google or GitHub account
+//	a friend    has a sign-in cookie, from an invitation (people.go, login.go)
 //	a stranger  anyone else; they get a view-only copy
 //
 // Tailscale adds Tailscale-User-Login for people on your tailnet only, and
@@ -29,12 +29,16 @@ func FrontDoor(store *Store, app, public http.Handler, ownerLogin string) http.H
 		if r.Header.Get("Tailscale-Funnel-Request") != "" {
 			login = ""
 		}
+		if strings.HasPrefix(r.URL.Path, "/auth/") { // signing in works the same whoever you are
+			public.ServeHTTP(w, r)
+			return
+		}
 		if login != "" && (ownerLogin == "" || strings.EqualFold(login, ownerLogin)) {
 			app.ServeHTTP(w, r.WithContext(as(r.Context(), ownerID)))
 			return
 		}
-		if friend := signedIn(store, r); friend > ownerID {
-			app.ServeHTTP(w, r.WithContext(as(r.Context(), friend)))
+		if person := signedIn(store, r); person >= ownerID {
+			app.ServeHTTP(w, r.WithContext(as(r.Context(), person)))
 			return
 		}
 		public.ServeHTTP(w, r)
@@ -44,10 +48,20 @@ func FrontDoor(store *Store, app, public http.Handler, ownerLogin string) http.H
 // PublicRoutes lists the only things a stranger can do: read what the owner
 // follows, or accept an invitation. It hides what the owner has read, feeds'
 // addresses, which can contain private keys, and everything friends do.
-func PublicRoutes(store *Store) http.Handler {
+func PublicRoutes(store *Store, login *Login) http.Handler {
 	mux := http.NewServeMux()
 	serveWeb(mux)
-	mux.HandleFunc("POST /api/join", join(store))
+	mux.HandleFunc("GET /auth/{way}", login.start)
+	mux.HandleFunc("GET /auth/{way}/callback", login.finish)
+	mux.HandleFunc("GET /auth/github/created", login.created)
+	invited := join(store)
+	mux.HandleFunc("POST /api/join", func(w http.ResponseWriter, r *http.Request) {
+		if len(login.ways()) > 0 { // then an invitation isn't enough by itself
+			forbidden(w)
+			return
+		}
+		invited(w, r)
+	})
 
 	mux.HandleFunc("GET /api/feeds", serveJSON(func(r *http.Request) (any, error) {
 		feeds, err := store.Feeds(r.Context())
@@ -82,8 +96,8 @@ func PublicRoutes(store *Store) http.Handler {
 
 	handler := http.NewCrossOriginProtection().Handler(mux)
 	public := observe(secure(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Dayline-Public", "1")   // tells web/app.js to hide the controls
-		w.Header().Set("X-Robots-Tag", "noindex") // these are other people's articles
+		w.Header().Set("X-Dayline-Public", login.publicHeader()) // tells web/app.js to hide the controls
+		w.Header().Set("X-Robots-Tag", "noindex")                // these are other people's articles
 		handler.ServeHTTP(w, r)
 	})))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

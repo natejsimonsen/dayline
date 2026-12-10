@@ -77,6 +77,16 @@ CREATE TABLE IF NOT EXISTS links ( -- unused sign-in links, likewise hashed
 	user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 	expires INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS accounts ( -- Google and GitHub accounts that people sign in with
+	way     TEXT NOT NULL, -- 'google' or 'github'
+	account TEXT NOT NULL, -- their id there
+	user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	PRIMARY KEY (way, account)
+);
+CREATE TABLE IF NOT EXISTS settings (
+	name  TEXT PRIMARY KEY,
+	value TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS subscriptions (
 	user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 	feed_id    INTEGER NOT NULL REFERENCES feeds(id) ON DELETE CASCADE,
