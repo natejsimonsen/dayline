@@ -1,4 +1,5 @@
-package main
+// Package auth signs people in: invitations, sessions, and Google or GitHub.
+package auth
 
 import (
 	"cmp"
@@ -15,22 +16,24 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/natejsimonsen/dayline/internal/store"
+	"github.com/natejsimonsen/dayline/internal/viewer"
 )
 
 // Login signs people in with Google or GitHub. Having an account there isn't
 // enough to get in: the first time, it takes an invitation. The only exception
 // is the owner's own account.
 //
-// Until one of them is set up, invitations alone sign people in (people.go).
+// Until one of them is set up, invitations alone sign people in.
 // Google is set up by putting GOOGLE_CLIENT_ID and _SECRET in the environment;
-// GitHub with a button in Dayline (see setUp).
+// GitHub with a button in Dayline (see SetUp).
 type Login struct {
-	store      *Store
+	store      *store.Store
 	address    string // Dayline's public address
 	ownerEmail string
 
@@ -41,33 +44,45 @@ type Login struct {
 	setupState string // proves a visit from GitHub is the end of a setup we started
 	setupUntil time.Time
 
-	urls loginURLs
+	urls Endpoints
 }
 
 type app struct{ id, secret string }
 
-type loginURLs struct{ googleAuth, googleToken, githubAuth, githubToken, githubAPI, githubNew string }
+// Endpoints are where Google and GitHub take requests. Tests point them elsewhere.
+type Endpoints struct{ GoogleAuth, GoogleToken, GitHubAuth, GitHubToken, GitHubAPI, GitHubNew string }
 
-var realURLs = loginURLs{
-	googleAuth: "https://accounts.google.com/o/oauth2/v2/auth", googleToken: "https://oauth2.googleapis.com/token",
-	githubAuth: "https://github.com/login/oauth/authorize", githubToken: "https://github.com/login/oauth/access_token",
-	githubAPI: "https://api.github.com", githubNew: "https://github.com/settings/apps/new",
+var realURLs = Endpoints{
+	GoogleAuth: "https://accounts.google.com/o/oauth2/v2/auth", GoogleToken: "https://oauth2.googleapis.com/token",
+	GitHubAuth: "https://github.com/login/oauth/authorize", GitHubToken: "https://github.com/login/oauth/access_token",
+	GitHubAPI: "https://api.github.com", GitHubNew: "https://github.com/settings/apps/new",
 }
 
-func NewLogin(ctx context.Context, store *Store) (*Login, error) {
-	l := &Login{store: store, urls: realURLs,
-		address:    strings.TrimRight(os.Getenv("PUBLIC_URL"), "/"),
-		ownerEmail: os.Getenv("OWNER_LOGIN"),
-		google:     app{os.Getenv("GOOGLE_CLIENT_ID"), os.Getenv("GOOGLE_CLIENT_SECRET")},
+// Config is how Login is set up.
+type Config struct {
+	Address                      string // Dayline's public address, PUBLIC_URL
+	OwnerEmail                   string // OWNER_LOGIN
+	GoogleClientID, GoogleSecret string
+	Endpoints                    *Endpoints // nil for the real ones
+}
+
+func NewLogin(ctx context.Context, db *store.Store, c Config) (*Login, error) {
+	l := &Login{store: db, urls: realURLs,
+		address:    strings.TrimRight(c.Address, "/"),
+		ownerEmail: c.OwnerEmail,
+		google:     app{c.GoogleClientID, c.GoogleSecret},
 	}
-	saved, err := store.Settings(ctx)
+	if c.Endpoints != nil {
+		l.urls = *c.Endpoints
+	}
+	saved, err := db.Settings(ctx)
 	l.github = app{saved["github_id"], saved["github_secret"]}
 	l.githubUser = saved["github_owner"]
 	return l, err
 }
 
-// ways lists how people can sign in: "google", "github", both or neither.
-func (l *Login) ways() []string {
+// Ways lists how people can sign in: "google", "github", both or neither.
+func (l *Login) Ways() []string {
 	ways := []string{}
 	if l == nil || l.address == "" {
 		return ways
@@ -84,7 +99,7 @@ func (l *Login) ways() []string {
 }
 
 func (l *Login) app(way string) (app, bool) {
-	for _, w := range l.ways() {
+	for _, w := range l.Ways() {
 		if w == way {
 			l.mu.Lock()
 			defer l.mu.Unlock()
@@ -99,25 +114,18 @@ func (l *Login) app(way string) (app, bool) {
 
 func (l *Login) callback(way string) string { return l.address + "/auth/" + way + "/callback" }
 
-const loginCookie = "__Host-dayline-login" // remembers a sign-in while the person is away at Google or GitHub
-
-func setLoginCookie(w http.ResponseWriter, value string, seconds int) {
-	http.SetCookie(w, &http.Cookie{Name: loginCookie, Value: value, Path: "/", MaxAge: seconds,
-		Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
-}
-
-// start sends someone to Google or GitHub. The invite parameter is their
+// Start sends someone to Google or GitHub. The invite parameter is their
 // invitation, if any.
-func (l *Login) start(w http.ResponseWriter, r *http.Request) {
+func (l *Login) Start(w http.ResponseWriter, r *http.Request) {
 	way := r.PathValue("way")
 	app, ok := l.app(way)
 	if !ok {
 		http.Redirect(w, r, "/#/sign-in-failed", http.StatusSeeOther)
 		return
 	}
-	state, _ := newSecret()
-	nonce, _ := newSecret()
-	verifier, _ := newSecret()
+	state, _ := NewSecret()
+	nonce, _ := NewSecret()
+	verifier, _ := NewSecret()
 	invite := r.URL.Query().Get("invite")
 	if strings.Contains(invite, ".") || len(invite) > 100 {
 		invite = ""
@@ -128,17 +136,17 @@ func (l *Login) start(w http.ResponseWriter, r *http.Request) {
 		"client_id": {app.id}, "redirect_uri": {l.callback(way)}, "response_type": {"code"}, "state": {state}, "prompt": {"select_account"},
 		"code_challenge": {base64.RawURLEncoding.EncodeToString(challenge[:])}, "code_challenge_method": {"S256"},
 	}
-	to := l.urls.githubAuth
+	to := l.urls.GitHubAuth
 	if way == "google" {
-		to = l.urls.googleAuth
+		to = l.urls.GoogleAuth
 		q.Set("scope", "openid email")
 		q.Set("nonce", nonce)
 	}
 	http.Redirect(w, r, to+"?"+q.Encode(), http.StatusSeeOther)
 }
 
-// finish receives someone coming back.
-func (l *Login) finish(w http.ResponseWriter, r *http.Request) {
+// Finish receives someone coming back.
+func (l *Login) Finish(w http.ResponseWriter, r *http.Request) {
 	page := "/#/signed-in"
 	session, err := l.signIn(r)
 	switch {
@@ -148,7 +156,7 @@ func (l *Login) finish(w http.ResponseWriter, r *http.Request) {
 		slog.WarnContext(r.Context(), "sign-in failed", "error", err)
 		page = "/#/sign-in-failed"
 	default:
-		setCookie(w, session, stayIn)
+		SetSession(w, session, store.SessionLasts)
 	}
 	setLoginCookie(w, "", -1)
 	http.Redirect(w, r, page, http.StatusSeeOther)
@@ -194,11 +202,11 @@ func (l *Login) signIn(r *http.Request) (session string, err error) {
 	if err != nil {
 		return "", err
 	}
-	session, hash := newSecret()
+	session, hash := NewSecret()
 	if isOwner {
-		return session, l.store.StartSession(r.Context(), hash, ownerID)
+		return session, l.store.StartSession(r.Context(), hash, viewer.Owner)
 	}
-	return session, l.store.AccountSession(r.Context(), way, account, hashOf(invite), hash)
+	return session, l.store.AccountSession(r.Context(), way, account, Hash(invite), hash)
 }
 
 // askGoogle trades Google's code for the account's id.
@@ -206,7 +214,7 @@ func (l *Login) askGoogle(ctx context.Context, form url.Values, nonce string) (a
 	var reply struct {
 		IDToken string `json:"id_token"`
 	}
-	if err := call(ctx, "POST", l.urls.googleToken, "", form, &reply); err != nil {
+	if err := call(ctx, "POST", l.urls.GoogleToken, "", form, &reply); err != nil {
 		return "", false, err
 	}
 	// This came straight from Google over HTTPS, so its signature doesn't need
@@ -252,7 +260,7 @@ func (l *Login) askGitHub(ctx context.Context, form url.Values) (account string,
 		Token string `json:"access_token"`
 		Error string `json:"error"`
 	}
-	if err := call(ctx, "POST", l.urls.githubToken, "", form, &reply); err != nil {
+	if err := call(ctx, "POST", l.urls.GitHubToken, "", form, &reply); err != nil {
 		return "", false, err
 	}
 	if reply.Token == "" {
@@ -261,7 +269,7 @@ func (l *Login) askGitHub(ctx context.Context, form url.Values) (account string,
 	var who struct {
 		ID int64 `json:"id"` // permanent, unlike the username
 	}
-	if err := call(ctx, "GET", l.urls.githubAPI+"/user", reply.Token, nil, &who); err != nil {
+	if err := call(ctx, "GET", l.urls.GitHubAPI+"/user", reply.Token, nil, &who); err != nil {
 		return "", false, err
 	}
 	if who.ID <= 0 {
@@ -272,6 +280,8 @@ func (l *Login) askGitHub(ctx context.Context, form url.Values) (account string,
 	defer l.mu.Unlock()
 	return account, account == l.githubUser, nil
 }
+
+var client = &http.Client{Timeout: 20 * time.Second}
 
 // call makes a request and decodes the JSON that comes back.
 func call(ctx context.Context, method, to, token string, form url.Values, out any) error {
@@ -287,7 +297,7 @@ func call(ctx context.Context, method, to, token string, form url.Values, out an
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	res, err := http.DefaultClient.Do(req)
+	res, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("can't reach %s", req.URL.Host)
 	}
@@ -308,18 +318,18 @@ var setupPage = template.Must(template.New("").Parse(`<!doctype html>
 <form method="post" action="{{.To}}?state={{.State}}"><input type="hidden" name="manifest" value="{{.Manifest}}"><button class="primary">Continue to GitHub</button></form>
 </main></html>`))
 
-// setUp shows the owner a button that asks GitHub to create an app.
-func (l *Login) setUp(w http.ResponseWriter, r *http.Request) {
+// SetUp shows the owner a button that asks GitHub to create an app.
+func (l *Login) SetUp(w http.ResponseWriter, r *http.Request) {
 	if l == nil || l.address == "" {
 		http.Error(w, "Set PUBLIC_URL first.", http.StatusConflict)
 		return
 	}
-	state, _ := newSecret()
+	state, _ := NewSecret()
 	l.mu.Lock()
 	l.setupState, l.setupUntil = state, time.Now().Add(time.Hour)
 	l.mu.Unlock()
 	manifest, err := json.Marshal(map[string]any{
-		"name": "Dayline " + hashOf(state)[:6], // has to be unlike any other app's
+		"name": "Dayline " + Hash(state)[:6], // has to be unlike any other app's
 		"url":  l.address, "redirect_url": l.address + "/auth/github/created", "callback_urls": []string{l.callback("github")},
 		"hook_attributes":     map[string]any{"url": l.address, "active": false},
 		"public":              true, // or only the owner could sign in
@@ -332,11 +342,11 @@ func (l *Login) setUp(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Security-Policy", "default-src 'self'; form-action https://github.com; base-uri 'none'; frame-ancestors 'none'")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	setupPage.Execute(w, map[string]string{"To": l.urls.githubNew, "State": state, "Manifest": string(manifest)})
+	setupPage.Execute(w, map[string]string{"To": l.urls.GitHubNew, "State": state, "Manifest": string(manifest)})
 }
 
-// created receives the owner coming back from GitHub with a new app.
-func (l *Login) created(w http.ResponseWriter, r *http.Request) {
+// Created receives the owner coming back from GitHub with a new app.
+func (l *Login) Created(w http.ResponseWriter, r *http.Request) {
 	page := "/#/github-ready"
 	if err := l.saveGitHub(r); err != nil {
 		slog.WarnContext(r.Context(), "setting up github", "error", err)
@@ -365,7 +375,7 @@ func (l *Login) saveGitHub(r *http.Request) error {
 			ID int64 `json:"id"`
 		} `json:"owner"`
 	}
-	if err := call(ctx, "POST", l.urls.githubAPI+"/app-manifests/"+url.PathEscape(r.URL.Query().Get("code"))+"/conversions", "", nil, &made); err != nil {
+	if err := call(ctx, "POST", l.urls.GitHubAPI+"/app-manifests/"+url.PathEscape(r.URL.Query().Get("code"))+"/conversions", "", nil, &made); err != nil {
 		return err
 	}
 	if made.ID == "" || made.Secret == "" || made.Owner.ID <= 0 {
@@ -381,72 +391,5 @@ func (l *Login) saveGitHub(r *http.Request) error {
 	return nil
 }
 
-// publicHeader is what X-Dayline-Public says: how people sign in.
-func (l *Login) publicHeader() string { return cmp.Or(strings.Join(l.ways(), " "), "link") }
-
-// ---- storage
-
-func (s *Store) Settings(ctx context.Context) (map[string]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT name, value FROM settings`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := map[string]string{}
-	for rows.Next() {
-		var name, value string
-		if err := rows.Scan(&name, &value); err != nil {
-			return nil, err
-		}
-		out[name] = value
-	}
-	return out, rows.Err()
-}
-
-func (s *Store) SaveSettings(ctx context.Context, settings map[string]string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	for name, value := range settings {
-		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO settings (name, value) VALUES (?, ?)`, name, value); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
-}
-
-func (s *Store) StartSession(ctx context.Context, hash string, person int64) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO sessions (hash, user_id) VALUES (?, ?)`, hash, person)
-	return err
-}
-
-// AccountSession starts a session for whoever an outside account belongs to. If
-// it's new here, an unused invitation connects it to the person invited.
-func (s *Store) AccountSession(ctx context.Context, way, account, inviteHash, sessionHash string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	now := time.Now().Unix()
-	var person int64
-	err = tx.QueryRowContext(ctx, `SELECT user_id FROM accounts WHERE way = ? AND account = ?`, way, account).Scan(&person)
-	if errors.Is(err, sql.ErrNoRows) {
-		if err := tx.QueryRowContext(ctx, `DELETE FROM links WHERE hash = ? AND expires > ? RETURNING user_id`, inviteHash, now).Scan(&person); err != nil {
-			return err
-		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO accounts (way, account, user_id) VALUES (?, ?, ?)`, way, account, person)
-	}
-	if err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE users SET seen = ? WHERE id = ?`, now, person); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO sessions (hash, user_id) VALUES (?, ?)`, sessionHash, person); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
+// PublicHeader is what X-Dayline-Public says: how people sign in.
+func (l *Login) PublicHeader() string { return cmp.Or(strings.Join(l.Ways(), " "), "link") }

@@ -1,4 +1,6 @@
-package main
+// Package feeds fetches, parses and discovers feeds, and pulls whole articles
+// out of web pages.
+package feeds
 
 import (
 	"bytes"
@@ -23,6 +25,11 @@ import (
 	readability "codeberg.org/readeck/go-readability/v2"
 	"github.com/microcosm-cc/bluemonday"
 	"github.com/mmcdole/gofeed"
+	"github.com/natejsimonsen/dayline/internal/store"
+	"github.com/natejsimonsen/dayline/internal/telemetry"
+	"github.com/natejsimonsen/dayline/internal/viewer"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
 	"go.opentelemetry.io/otel/attribute"
 	xhtml "golang.org/x/net/html"
 	"golang.org/x/net/html/charset"
@@ -31,9 +38,42 @@ import (
 const (
 	maxBody     = 15 << 20
 	concurrency = 8
-	// Articles older than this arrive already read when you add a feed.
-	freshFor = 30 * 24 * time.Hour
+	// FriendFeeds is how many feeds a friend can follow.
+	FriendFeeds = 100
 )
+
+var (
+	fetchSeconds = promauto.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "dayline_feed_fetch_duration_seconds",
+		Help:    "Time to refresh one feed. result is ok, unchanged or error.",
+		Buckets: []float64{.1, .25, .5, 1, 2, 5, 10, 25},
+	}, []string{"result"})
+	refreshSeconds = promauto.NewHistogram(prometheus.HistogramOpts{
+		Name:    "dayline_refresh_duration_seconds",
+		Help:    "Time to refresh every feed.",
+		Buckets: []float64{1, 2, 5, 10, 20, 40, 80, 160},
+	})
+	lastRefresh = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "dayline_last_refresh_timestamp_seconds",
+		Help: "When feeds last finished refreshing, or when Dayline started.",
+	})
+	articlesAdded = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "dayline_articles_added_total", Help: "New articles found.",
+	})
+	fullTexts = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "dayline_full_text_total", Help: "Attempts to load a whole article. result is ok or error.",
+	}, []string{"result"})
+)
+
+func init() {
+	lastRefresh.SetToCurrentTime()
+	// Start at zero, so the first one counts as an increase.
+	for _, r := range []string{"ok", "unchanged", "error"} {
+		fetchSeconds.WithLabelValues(r)
+	}
+	fullTexts.WithLabelValues("ok")
+	fullTexts.WithLabelValues("error")
+}
 
 var (
 	// Everything shown in the reader goes through this: no scripts, styles or forms.
@@ -44,17 +84,17 @@ var (
 )
 
 type Feeds struct {
-	store      *Store
+	store      *store.Store
 	client     *http.Client
 	refreshing sync.Mutex
 }
 
-func NewFeeds(store *Store, allowPrivate bool) *Feeds {
+func New(db *store.Store, allowPrivate bool) *Feeds {
 	dialer := &net.Dialer{Timeout: 10 * time.Second}
 	if !allowPrivate {
 		dialer.Control = publicOnly
 	}
-	return &Feeds{store: store, client: &http.Client{
+	return &Feeds{store: db, client: &http.Client{
 		Timeout:   25 * time.Second,
 		Transport: &http.Transport{DialContext: dialer.DialContext, ForceAttemptHTTP2: true, TLSHandshakeTimeout: 10 * time.Second, IdleConnTimeout: time.Minute},
 	}}
@@ -76,22 +116,26 @@ func publicOnly(_, address string, _ syscall.RawConn) error {
 
 // ---- fetching
 
-type page struct {
-	url    *url.URL // after redirects
-	body   []byte
-	header http.Header
+// Page is a fetched web page or feed.
+type Page struct {
+	URL    *url.URL // after redirects
+	Body   []byte
+	Header http.Header
 }
 
-var errNotModified = errors.New("not modified")
+// ErrNotModified means the feed hasn't changed since the etag or date given.
+var ErrNotModified = errors.New("not modified")
 
-func (f *Feeds) get(ctx context.Context, addr, etag, lastModified string) (_ *page, err error) {
+// Get fetches a page, refusing private addresses unless allowed. With an etag or
+// lastModified, it may return ErrNotModified.
+func (f *Feeds) Get(ctx context.Context, addr, etag, lastModified string) (_ *Page, err error) {
 	host := ""
 	if u, err := url.Parse(addr); err == nil {
 		host = u.Host // not the whole address, which can contain a private key
 	}
-	ctx, done := step(ctx, "fetch", attribute.String("server.address", host))
+	ctx, done := telemetry.Step(ctx, "fetch", attribute.String("server.address", host))
 	defer func() {
-		if errors.Is(err, errNotModified) {
+		if errors.Is(err, ErrNotModified) {
 			done(nil)
 		} else {
 			done(err)
@@ -122,7 +166,7 @@ func (f *Feeds) get(ctx context.Context, addr, etag, lastModified string) (_ *pa
 	}
 	defer res.Body.Close()
 	if res.StatusCode == http.StatusNotModified {
-		return nil, errNotModified
+		return nil, ErrNotModified
 	}
 	if res.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("the site answered %s", res.Status)
@@ -134,11 +178,11 @@ func (f *Feeds) get(ctx context.Context, addr, etag, lastModified string) (_ *pa
 	if len(body) > maxBody {
 		return nil, errors.New("the response is too large")
 	}
-	return &page{res.Request.URL, body, res.Header}, nil
+	return &Page{res.Request.URL, body, res.Header}, nil
 }
 
-func parse(p *page) (*gofeed.Feed, error) {
-	return gofeed.NewParser().Parse(bytes.NewReader(p.body))
+func parse(p *Page) (*gofeed.Feed, error) {
+	return gofeed.NewParser().Parse(bytes.NewReader(p.Body))
 }
 
 // RefreshAll fetches every feed and returns the number of new articles.
@@ -146,7 +190,7 @@ func (f *Feeds) RefreshAll(ctx context.Context) int {
 	f.refreshing.Lock()
 	defer f.refreshing.Unlock()
 	start := time.Now()
-	ctx, done := step(ctx, "refresh all feeds")
+	ctx, done := telemetry.Step(ctx, "refresh all feeds")
 	feeds, err := f.store.FollowedFeeds(ctx)
 	defer func() { done(err) }()
 	if err != nil {
@@ -155,7 +199,7 @@ func (f *Feeds) RefreshAll(ctx context.Context) int {
 	}
 	var failed atomic.Int64
 	var total atomic.Int64
-	forEach(feeds, func(feed Feed) {
+	forEach(feeds, func(feed store.Feed) {
 		n, err := f.refresh(ctx, feed)
 		if err != nil && ctx.Err() == nil {
 			failed.Add(1)
@@ -173,8 +217,8 @@ func (f *Feeds) RefreshAll(ctx context.Context) int {
 	return int(total.Load())
 }
 
-func (f *Feeds) refresh(ctx context.Context, feed Feed) (added int, err error) {
-	ctx, done := step(ctx, "refresh feed", attribute.String("feed", feed.Title), attribute.Int64("feed.id", feed.ID))
+func (f *Feeds) refresh(ctx context.Context, feed store.Feed) (added int, err error) {
+	ctx, done := telemetry.Step(ctx, "refresh feed", attribute.String("feed", feed.Title), attribute.Int64("feed.id", feed.ID))
 	start, result := time.Now(), "ok"
 	defer func() {
 		if err != nil {
@@ -183,8 +227,8 @@ func (f *Feeds) refresh(ctx context.Context, feed Feed) (added int, err error) {
 		fetchSeconds.WithLabelValues(result).Observe(time.Since(start).Seconds())
 		done(err)
 	}()
-	p, err := f.get(ctx, feed.URL, feed.ETag, feed.LastModified)
-	if errors.Is(err, errNotModified) {
+	p, err := f.Get(ctx, feed.URL, feed.ETag, feed.LastModified)
+	if errors.Is(err, ErrNotModified) {
 		result = "unchanged"
 		return 0, f.store.FeedError(ctx, feed.ID, "")
 	}
@@ -198,9 +242,9 @@ func (f *Feeds) refresh(ctx context.Context, feed Feed) (added int, err error) {
 	return f.save(ctx, feed.ID, p, parsed)
 }
 
-func (f *Feeds) save(ctx context.Context, id int64, p *page, parsed *gofeed.Feed) (int, error) {
+func (f *Feeds) save(ctx context.Context, id int64, p *Page, parsed *gofeed.Feed) (int, error) {
 	now := time.Now()
-	items := make([]Item, 0, len(parsed.Items))
+	items := make([]store.Item, 0, len(parsed.Items))
 	for _, it := range parsed.Items {
 		if it != nil {
 			items = append(items, convert(it, now))
@@ -211,11 +255,11 @@ func (f *Feeds) save(ctx context.Context, id int64, p *page, parsed *gofeed.Feed
 		return 0, err
 	}
 	// Recorded last, so a failed save is fetched again rather than skipped as unchanged.
-	return added, f.store.FeedFetched(ctx, id, plain(parsed.Title), webURL(parsed.Link), p.header.Get("ETag"), p.header.Get("Last-Modified"))
+	return added, f.store.FeedFetched(ctx, id, Plain(parsed.Title), WebURL(parsed.Link), p.Header.Get("ETag"), p.Header.Get("Last-Modified"))
 }
 
-func convert(in *gofeed.Item, now time.Time) Item {
-	out := Item{URL: webURL(in.Link), Title: plain(in.Title), Content: in.Content}
+func convert(in *gofeed.Item, now time.Time) store.Item {
+	out := store.Item{URL: WebURL(in.Link), Title: Plain(in.Title), Content: in.Content}
 	if out.Content == "" {
 		out.Content = in.Description
 	}
@@ -229,7 +273,7 @@ func convert(in *gofeed.Item, now time.Time) Item {
 	}
 	out.Content = sanitizer.Sanitize(out.Content)
 	if out.Title == "" { // microblogs have no titles
-		text := []rune(plain(out.Content))
+		text := []rune(Plain(out.Content))
 		if len(text) > 110 {
 			text = append(text[:110], '…')
 		}
@@ -239,11 +283,11 @@ func convert(in *gofeed.Item, now time.Time) Item {
 		out.Title = "Untitled"
 	}
 	if len(in.Authors) > 0 && in.Authors[0] != nil {
-		out.Author = plain(in.Authors[0].Name)
+		out.Author = Plain(in.Authors[0].Name)
 	}
 	for _, e := range in.Enclosures {
 		if strings.HasPrefix(e.Type, "audio/") {
-			out.AudioURL = webURL(e.URL)
+			out.AudioURL = WebURL(e.URL)
 			break
 		}
 	}
@@ -269,13 +313,13 @@ func convert(in *gofeed.Item, now time.Time) Item {
 	return out
 }
 
-// plain turns HTML into one line of text.
-func plain(s string) string {
+// Plain turns HTML into one line of text.
+func Plain(s string) string {
 	return strings.TrimSpace(spaces.ReplaceAllString(html.UnescapeString(stripTags.Sanitize(s)), " "))
 }
 
-// webURL drops anything that isn't an http(s) link, such as javascript: URLs.
-func webURL(s string) string {
+// WebURL drops anything that isn't an http(s) link, such as javascript: URLs.
+func WebURL(s string) string {
 	u, err := url.Parse(strings.TrimSpace(s))
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
 		return ""
@@ -284,20 +328,20 @@ func webURL(s string) string {
 }
 
 // FullText pulls the readable article out of the item's web page.
-func (f *Feeds) FullText(ctx context.Context, it Item) (text string, err error) {
-	defer func() { fullTexts.WithLabelValues(resultOf(err)).Inc() }()
+func (f *Feeds) FullText(ctx context.Context, it store.Item) (text string, err error) {
+	defer func() { fullTexts.WithLabelValues(telemetry.ResultOf(err)).Inc() }()
 	if it.URL == "" {
 		return "", errors.New("this article has no link")
 	}
-	p, err := f.get(ctx, it.URL, "", "")
+	p, err := f.Get(ctx, it.URL, "", "")
 	if err != nil {
 		return "", err
 	}
-	r, err := charset.NewReader(bytes.NewReader(p.body), p.header.Get("Content-Type"))
+	r, err := charset.NewReader(bytes.NewReader(p.Body), p.Header.Get("Content-Type"))
 	if err != nil {
 		return "", err
 	}
-	article, err := readability.FromReader(r, p.url)
+	article, err := readability.FromReader(r, p.URL)
 	if err != nil || article.Node == nil {
 		return "", errors.New("no article text found on that page")
 	}
@@ -306,7 +350,7 @@ func (f *Feeds) FullText(ctx context.Context, it Item) (text string, err error) 
 		return "", err
 	}
 	clean := sanitizer.Sanitize(buf.String())
-	if plain(clean) == "" {
+	if Plain(clean) == "" {
 		return "", errors.New("no article text found on that page")
 	}
 	return clean, f.store.SetFull(ctx, it.ID, clean)
@@ -350,12 +394,12 @@ func (f *Feeds) Add(ctx context.Context, text string) ([]AddResult, error) {
 
 // roomFor stops friends from giving the server an unreasonable number of feeds to fetch.
 func (f *Feeds) roomFor(ctx context.Context, more int) error {
-	if viewer(ctx) == ownerID {
+	if viewer.IsOwner(ctx) {
 		return nil
 	}
 	have, err := f.store.Feeds(ctx)
-	if err == nil && len(have)+more > friendFeeds {
-		err = fmt.Errorf("you can follow up to %d feeds", friendFeeds)
+	if err == nil && len(have)+more > FriendFeeds {
+		err = fmt.Errorf("you can follow up to %d feeds", FriendFeeds)
 	}
 	return err
 }
@@ -364,15 +408,15 @@ func (f *Feeds) roomFor(ctx context.Context, more int) error {
 // fetched right now, so an import never loses feeds to a slow site.
 func (f *Feeds) addKnown(ctx context.Context, o outline) AddResult {
 	res := AddResult{URL: o.XMLURL, Title: o.name()}
-	addr := webURL(o.XMLURL)
+	addr := WebURL(o.XMLURL)
 	if addr == "" {
 		res.Error = "not a web link"
 		return res
 	}
-	id, added, err := f.store.AddFeed(ctx, addr, o.name(), webURL(o.HTMLURL))
+	id, added, err := f.store.AddFeed(ctx, addr, o.name(), WebURL(o.HTMLURL))
 	res.New = added
 	if err == nil && added {
-		if _, err := f.refresh(ctx, Feed{ID: id, URL: addr}); err != nil {
+		if _, err := f.refresh(ctx, store.Feed{ID: id, URL: addr}); err != nil {
 			f.store.FeedError(ctx, id, err.Error())
 		}
 	}
@@ -389,12 +433,12 @@ func (f *Feeds) addLink(ctx context.Context, link string) AddResult {
 		res.Error = err.Error()
 		return res
 	}
-	if t := plain(parsed.Title); t != "" {
+	if t := Plain(parsed.Title); t != "" {
 		res.Title = t
 	} else {
-		res.Title = p.url.Host
+		res.Title = p.URL.Host
 	}
-	id, added, err := f.store.AddFeed(ctx, p.url.String(), res.Title, webURL(parsed.Link))
+	id, added, err := f.store.AddFeed(ctx, p.URL.String(), res.Title, WebURL(parsed.Link))
 	res.New = added
 	if err == nil {
 		_, err = f.save(ctx, id, p, parsed)
@@ -407,8 +451,8 @@ func (f *Feeds) addLink(ctx context.Context, link string) AddResult {
 
 // discover finds the feed at a link: the link itself, a feed the page
 // advertises, or one at a usual address.
-func (f *Feeds) discover(ctx context.Context, link string) (*page, *gofeed.Feed, error) {
-	p, err := f.get(ctx, link, "", "")
+func (f *Feeds) discover(ctx context.Context, link string) (*Page, *gofeed.Feed, error) {
+	p, err := f.Get(ctx, link, "", "")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -417,10 +461,10 @@ func (f *Feeds) discover(ctx context.Context, link string) (*page, *gofeed.Feed,
 	}
 	candidates := advertised(p)
 	for _, path := range []string{"/feed", "/rss.xml", "/feed.xml", "/atom.xml", "/index.xml"} {
-		candidates = append(candidates, p.url.ResolveReference(&url.URL{Path: path}).String())
+		candidates = append(candidates, p.URL.ResolveReference(&url.URL{Path: path}).String())
 	}
 	for _, c := range candidates {
-		cp, err := f.get(ctx, c, "", "")
+		cp, err := f.Get(ctx, c, "", "")
 		if err != nil {
 			continue
 		}
@@ -432,9 +476,9 @@ func (f *Feeds) discover(ctx context.Context, link string) (*page, *gofeed.Feed,
 }
 
 // advertised lists a page's <link rel="alternate" type="...rss/atom/json..."> feeds.
-func advertised(p *page) []string {
+func advertised(p *Page) []string {
 	var found []string
-	z := xhtml.NewTokenizer(bytes.NewReader(p.body))
+	z := xhtml.NewTokenizer(bytes.NewReader(p.Body))
 	for {
 		switch z.Next() {
 		case xhtml.ErrorToken:
@@ -453,7 +497,7 @@ func advertised(p *page) []string {
 			if !isFeed || !strings.Contains(strings.ToLower(attr["rel"]), "alternate") {
 				continue
 			}
-			if u, err := p.url.Parse(attr["href"]); err == nil {
+			if u, err := p.URL.Parse(attr["href"]); err == nil {
 				found = append(found, u.String())
 			}
 		}
@@ -471,7 +515,7 @@ func findLinks(text string) []string {
 		if !strings.Contains(word, "://") {
 			word = "https://" + word
 		}
-		if link := webURL(word); link != "" && !seen[link] {
+		if link := WebURL(word); link != "" && !seen[link] {
 			seen[link] = true
 			links = append(links, link)
 		}
@@ -531,7 +575,8 @@ func parseOPML(text string) ([]outline, error) {
 	return feeds, nil
 }
 
-func writeOPML(w io.Writer, feeds []Feed) error {
+// WriteOPML writes feeds as an OPML file.
+func WriteOPML(w io.Writer, feeds []store.Feed) error {
 	doc := opml{Version: "2.0", Title: "Dayline feeds"}
 	for _, f := range feeds {
 		if f.URL == "" { // followed from a friend, whose address for it may be private

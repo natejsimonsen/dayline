@@ -6,8 +6,25 @@ const DATA = "dayline-data";
 const KEEP = 400; // saved API answers
 const PATIENCE = 4000; // ms to wait for the network before using a saved answer
 
-const FILES = ["/", "/app.css", "/app.js", "/manifest.json", "/icon.svg", "/icon-192.png",
-  "/fonts/figtree-normal.woff2", "/fonts/figtree-italic.woff2"];
+const FILES = ["/", "/app.css", "/manifest.json", "/icon.svg", "/icon-192.png",
+  "/fonts/figtree-normal.woff2", "/fonts/figtree-italic.woff2",
+  "/js/api.js",
+  "/js/audio.js",
+  "/js/comments.js",
+  "/js/dom.js",
+  "/js/feeds.js",
+  "/js/inbox.js",
+  "/js/keys.js",
+  "/js/list.js",
+  "/js/main.js",
+  "/js/people.js",
+  "/js/place.js",
+  "/js/reader.js",
+  "/js/router.js",
+  "/js/search.js",
+  "/js/sky.js",
+  "/js/state.js",
+  "/js/theme.js"];
 
 addEventListener("install", (e) => e.waitUntil((async () => {
   const cache = await caches.open(SHELL);
@@ -23,6 +40,8 @@ addEventListener("activate", (e) => e.waitUntil((async () => {
 addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== "GET" || url.origin !== location.origin) return;
+  // Audio streams in pieces (range requests) and is far too big to keep, so it skips the cache.
+  if (url.pathname.endsWith(".mp3")) return;
   if (url.pathname.startsWith("/api/")) e.respondWith(answer(e, url));
   else if (FILES.includes(url.pathname)) e.respondWith(file(e.request, url));
 });

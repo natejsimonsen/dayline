@@ -11,11 +11,11 @@ services:
     restart: unless-stopped
     ports:
       - "8090:8090" # full control, for your own network
-      - "127.0.0.1:8092:8092" # for Tailscale only; see public.go
+      - "127.0.0.1:8092:8092" # for Tailscale only; see internal/server/public.go
     volumes: ["data:/data"]
     environment:
       REFRESH_EVERY: 30m
-      TZ: America/Los_Angeles
+      TZ: America/Los_Angeles # also when "today" starts, for reading aloud
       NIGHTLY_AT: "02:00" # check new articles for AI writing, until 06:00 at the latest
       OWNER_NAME: ${OWNER_NAME:-}
       OWNER_LOGIN: ${OWNER_LOGIN:-} # your Tailscale login; only it gets full control
@@ -25,8 +25,23 @@ services:
       FRONT_DOOR_ADDR: ":8092"
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-} # from .deploy.env; empty sends no traces
       OLLAMA_URL: ${OLLAMA_URL:-} # from .deploy.env; empty turns AI off
+      TTS_URL: ${TTS_URL:-http://kokoro:8880} # reads today's articles aloud; "off" turns it off
+      TTS_VOICE: ${TTS_VOICE:-af_heart}
+      TTS_API_KEY: ${TTS_API_KEY:-} # only for a hosted voice, such as OpenAI's
+      KEEP_AUDIO_DAYS: "14"
     labels:
       # Built here rather than pulled, so there is nothing for Watchtower to update.
       com.centurylinklabs.watchtower.enable: "false"
+
+  # The voice. Kokoro is a small open model that sounds natural and runs on a
+  # CPU at about the speed of speech. It's only reachable from Dayline.
+  kokoro:
+    container_name: dayline-kokoro
+    image: ghcr.io/remsky/kokoro-fastapi-cpu@sha256:f54c5960c2b9387f6349080a9944f8bc7e8cdb98a4ef9238cb0b0f9ff9795f44
+    restart: unless-stopped
+    cpus: 3 # leave a core for everything else on the server
+    mem_limit: 3g
+    labels:
+      com.centurylinklabs.watchtower.enable: "false" # pinned; update by changing the digest
 volumes:
   data:

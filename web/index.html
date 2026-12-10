@@ -12,7 +12,7 @@
   <link rel="manifest" href="/manifest.json" crossorigin="use-credentials">
   <link rel="preload" href="/fonts/figtree-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/app.css">
-  <script src="/app.js" defer></script>
+  <script type="module" src="/js/main.js"></script>
 </head>
 <body>
   <svg hidden>
@@ -27,6 +27,13 @@
       <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
       <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.5 14A8.7 8.7 0 1 1 10 3.5 7 7 0 0 0 20.5 14Z"/></symbol>
       <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5"/><path d="M12 1.5v2M12 20.5v2M1.5 12h2M20.5 12h2M4.6 4.6 6 6M18 18l1.4 1.4M4.6 19.4 6 18M18 6l1.4-1.4"/></symbol>
+      <symbol id="i-listen" viewBox="0 0 24 24"><path d="M3.5 18v-6a8.5 8.5 0 0 1 17 0v6"/><path d="M20.5 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3ZM3.5 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2h-3Z"/></symbol>
+      <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M21 12h-5.5l-1.5 3h-4l-1.5-3H3"/><path d="M5.5 5.1 3 12v6a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-6l-2.5-6.9A2 2 0 0 0 16.6 4H7.4a2 2 0 0 0-1.9 1.1Z"/></symbol>
+      <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.5v15l12-7.5-12-7.5Z"/></symbol>
+      <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></symbol>
+      <symbol id="i-back" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></symbol>
+      <symbol id="i-forward" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></symbol>
+      <symbol id="i-next" viewBox="0 0 24 24"><path d="M5 5v14l10-7-10-7ZM19 5v14"/></symbol>
       <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 11.5 12 4l9 7.5M5.5 9.5V20h13V9.5M10 20v-5.5h4V20"/></symbol>
   </svg>
   <div id="glow" aria-hidden="true"></div>
@@ -36,8 +43,10 @@
     <a class="icon" href="#/saved" data-view="saved" aria-label="Favorites" title="Favorites (2)"><svg><use href="#i-heart"/></svg></a>
     <a class="icon" href="#/read" data-view="read" aria-label="Read" title="Read by you (4)"><svg><use href="#i-check"/></svg></a>
     <a class="icon" href="#/all" data-view="all" aria-label="All articles" title="All articles (3)"><svg><use href="#i-all"/></svg></a>
+    <a class="icon" href="#/listen" data-view="listen" id="open-listen" aria-label="Listen" title="Listen to today's articles (5)"><svg><use href="#i-listen"/></svg></a>
+    <a class="icon" href="#/inbox" data-view="inbox" id="open-inbox" aria-label="Inbox" title="Inbox (n)"><svg><use href="#i-inbox"/></svg><i class="dot" id="inbox-dot" hidden></i></a>
     <button class="icon" id="sign-in" aria-label="Sign in" title="Sign in"><svg><use href="#i-people"/></svg></button>
-    <button class="icon" id="open-talk" aria-label="Friends" title="Friends (p)"><svg><use href="#i-people"/></svg><i id="talk-dot" hidden></i></button>
+    <button class="icon" id="open-talk" aria-label="Friends" title="Friends (p)"><svg><use href="#i-people"/></svg></button>
     <button class="icon" id="open-feeds" aria-label="Feeds" title="Feeds (a)"><svg><use href="#i-plus"/></svg></button>
     <button class="icon" id="do-theme"><svg><use href="#i-moon"/></svg></button>
   </nav>
@@ -49,6 +58,7 @@
         <button id="do-search" class="icon" aria-label="Search" title="Search (/)"><svg><use href="#i-search"/></svg></button>
       </div>
       <div id="article-tools" hidden>
+        <button id="do-listen" class="icon" aria-label="Listen" aria-pressed="false" title="Listen (l)" hidden><svg><use href="#i-listen"/></svg></button>
         <button id="do-copy" class="icon" aria-label="Copy link" title="Copy link (c)"><svg><use href="#i-link"/></svg></button>
         <button id="do-about" class="icon" aria-label="About" title="About the writer (i)"><svg><use href="#i-about"/></svg></button>
         <button id="do-like" class="icon" aria-label="Like" aria-pressed="false" title="Like (s)"><svg><use href="#i-heart"/></svg></button>
@@ -71,6 +81,11 @@
       <button id="do-read-all" hidden>Mark all read</button>
     </main>
 
+    <main id="inbox-page" hidden>
+      <div class="inbox-head"><h1>Inbox</h1><button id="inbox-read" hidden>Mark all read</button></div>
+      <div id="inbox-list"></div>
+    </main>
+
     <div id="reader" hidden>
       <div id="progress" aria-hidden="true"></div>
       <span id="percent" aria-hidden="true" hidden></span>
@@ -80,9 +95,10 @@
         <div id="r-media"></div>
         <div id="r-body"></div>
         <section id="conversation" aria-label="Conversation" hidden>
-          <h2>Conversation</h2>
-          <div class="messages" aria-live="polite"></div>
-          <form class="say"><textarea rows="1" placeholder="Say something about this" aria-label="Comment"></textarea><button class="primary">Post</button></form>
+          <h2>Comments</h2>
+          <p class="hint">Select any text to comment on it.</p>
+          <div id="threads" aria-live="polite"></div>
+          <form class="say"><textarea rows="1" placeholder="Comment on this article" aria-label="Comment"></textarea><button class="primary">Post</button></form>
         </section>
       </article>
     </div>
@@ -107,17 +123,7 @@
 
   <dialog id="talk" aria-labelledby="talk-title">
     <div class="dialog-head"><h2 id="talk-title">Friends</h2><button data-close>Close</button></div>
-    <nav id="talk-tabs" aria-label="Friends">
-      <button data-tab="chat">Chat</button>
-      <button data-tab="articles">Articles</button>
-      <button data-tab="people">People</button>
-    </nav>
-    <div data-pane="chat">
-      <div class="messages" id="chat" aria-live="polite"></div>
-      <form class="say" id="chat-say"><textarea rows="1" placeholder="Message everyone" aria-label="Message"></textarea><button class="primary">Send</button></form>
-    </div>
-    <div data-pane="articles"><ul id="threads"></ul></div>
-    <div data-pane="people">
+    <div>
       <form id="invite">
         <label for="invite-name">Invite a friend</label>
         <div class="line"><input id="invite-name" placeholder="Their name" autocomplete="off" maxlength="40"><button class="primary">Create link</button></div>
@@ -155,6 +161,16 @@
     <div id="ai" aria-live="polite"></div>
   </dialog>
 
+  <dialog id="note" aria-labelledby="note-title">
+    <div class="dialog-head"><h2 id="note-title">Comment</h2><button data-close>Cancel</button></div>
+    <blockquote class="quote"></blockquote>
+    <form>
+      <textarea rows="3" placeholder="What do you think?" aria-label="Comment"></textarea>
+      <div class="actions"><button class="primary">Post</button></div>
+      <p class="error" hidden></p>
+    </form>
+  </dialog>
+
   <dialog id="help" aria-labelledby="help-title">
     <div class="dialog-head"><h2 id="help-title">Keyboard</h2><button data-close>Close</button></div>
     <dl>
@@ -169,7 +185,9 @@
       <div><dt>Full text</dt><dd><kbd>f</kbd></dd></div>
       <div><dt>About the writer</dt><dd><kbd>i</kbd></dd></div>
       <div><dt>Open original</dt><dd><kbd>v</kbd></dd></div>
-      <div><dt>Unread, favorites, all, read</dt><dd><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> <kbd>4</kbd></dd></div>
+      <div><dt>Listen, or pause</dt><dd><kbd>l</kbd></dd></div>
+      <div><dt>Unread, favorites, all, read, listen</dt><dd><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> <kbd>4</kbd> <kbd>5</kbd></dd></div>
+      <div><dt>Inbox</dt><dd><kbd>n</kbd></dd></div>
       <div><dt>Search</dt><dd><kbd>/</kbd></dd></div>
       <div><dt>Friends</dt><dd><kbd>p</kbd></dd></div>
       <div><dt>Add a feed</dt><dd><kbd>a</kbd></dd></div>
@@ -177,6 +195,19 @@
       <div><dt>Light or dark</dt><dd><kbd>t</kbd></dd></div>
     </dl>
   </dialog>
+
+  <button id="note-button" type="button" hidden>Comment</button>
+
+  <div id="player" role="region" aria-label="Listening" hidden>
+    <div id="p-progress" aria-hidden="true"></div>
+    <button id="p-back" class="icon" aria-label="Back 15 seconds" title="Back 15 seconds"><svg><use href="#i-back"/></svg></button>
+    <button id="p-play" class="icon" aria-label="Play"><svg><use href="#i-play"/></svg></button>
+    <button id="p-forward" class="icon" aria-label="Forward 30 seconds" title="Forward 30 seconds"><svg><use href="#i-forward"/></svg></button>
+    <div class="p-what"><a id="p-title"></a><span id="p-left"></span></div>
+    <button id="p-speed" aria-label="Speed" title="Speed">1×</button>
+    <button id="p-keep" class="icon" aria-pressed="true" aria-label="Keep playing the next article" title="Keep playing the next article"><svg><use href="#i-next"/></svg></button>
+    <button id="p-close" class="icon" aria-label="Stop listening" title="Stop listening"><svg><use href="#i-close"/></svg></button>
+  </div>
 
   <div id="toast" role="status" popover="manual"></div>
 </body>

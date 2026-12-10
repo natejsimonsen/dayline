@@ -1,4 +1,4 @@
-package main
+package server
 
 import (
 	"bytes"
@@ -14,6 +14,12 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/natejsimonsen/dayline/internal/ai"
+	"github.com/natejsimonsen/dayline/internal/auth"
+	"github.com/natejsimonsen/dayline/internal/feeds"
+	"github.com/natejsimonsen/dayline/internal/store"
+	"github.com/natejsimonsen/dayline/internal/viewer"
 )
 
 // site is a fake blog: an HTML home page that advertises a feed.
@@ -36,77 +42,96 @@ func site(t *testing.T) *httptest.Server {
 	return s
 }
 
-func me(t *testing.T) context.Context { return as(t.Context(), ownerID) }
+func me(t *testing.T) context.Context { return viewer.As(t.Context(), viewer.Owner) }
 
-func setup(t *testing.T) (*Store, *Feeds) {
-	store, err := OpenStore(filepath.Join(t.TempDir(), "test.db"))
+// paths remembers where each test's database is, for raw.
+var paths = map[*store.Store]string{}
+
+func setup(t *testing.T) (*store.Store, *feeds.Feeds) {
+	path := filepath.Join(t.TempDir(), "test.db")
+	db, err := store.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { store.Close() })
-	return store, NewFeeds(store, true)
+	paths[db] = path
+	t.Cleanup(func() { db.Close() })
+	return db, feeds.New(db, true)
+}
+
+// raw opens the database directly, to look at or change what the store hides.
+func raw(t *testing.T, path string) *sql.DB {
+	conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	return conn
+}
+
+func newServer(db *store.Store, fetch *feeds.Feeds, l *auth.Login) *Server {
+	return &Server{Store: db, Feeds: fetch, AI: ai.New(db, fetch, "", ""), Nightly: ai.NewNightly(db, fetch, nil), Login: l}
 }
 
 func TestAddDiscoversSanitizesAndKeepsReadState(t *testing.T) {
-	store, feeds := setup(t)
-	res, err := feeds.Add(me(t), "some words, then "+site(t).URL+"/")
+	db, fetch := setup(t)
+	res, err := fetch.Add(me(t), "some words, then "+site(t).URL+"/")
 	if err != nil || len(res) != 1 || res[0].Error != "" || res[0].Title != "Blog & Co" || !res[0].New {
 		t.Fatalf("add: %+v %v", res, err)
 	}
-	unread, err := store.Items(me(t), ItemQuery{View: "unread", Limit: 10})
+	unread, err := db.Items(me(t), store.ItemQuery{View: "unread", Limit: 10})
 	if err != nil || len(unread) != 1 || unread[0].Title != "New post" {
 		t.Fatalf("only the recent post should be unread: %+v %v", unread, err)
 	}
-	it, err := store.Item(me(t), unread[0].ID)
+	it, err := db.Item(me(t), unread[0].ID)
 	if err != nil || !strings.Contains(it.Content, "Hi") || strings.Contains(it.Content, "alert") {
 		t.Fatalf("content not sanitized: %q %v", it.Content, err)
 	}
-	all, _ := store.Items(me(t), ItemQuery{Limit: 10})
+	all, _ := db.Items(me(t), store.ItemQuery{Limit: 10})
 	if len(all) != 2 || all[1].URL != "" {
 		t.Fatalf("javascript: link should be dropped: %+v", all)
 	}
 
-	ids, err := store.MarkAllRead(me(t), 0, 999, 0)
+	ids, err := db.MarkAllRead(me(t), 0, 999, 0)
 	if err != nil || len(ids) != 1 {
 		t.Fatalf("mark all: %v %v", ids, err)
 	}
-	if n := feeds.RefreshAll(me(t)); n != 0 {
+	if n := fetch.RefreshAll(me(t)); n != 0 {
 		t.Fatalf("refresh re-added %d items", n)
 	}
-	if unread, _ = store.Items(me(t), ItemQuery{View: "unread", Limit: 10}); len(unread) != 0 {
+	if unread, _ = db.Items(me(t), store.ItemQuery{View: "unread", Limit: 10}); len(unread) != 0 {
 		t.Fatal("refresh made read items unread")
 	}
 }
 
 func TestPrivateAddressesAreRefused(t *testing.T) {
-	store, _ := setup(t)
-	res, _ := NewFeeds(store, false).Add(me(t), site(t).URL)
+	db, _ := setup(t)
+	res, _ := feeds.New(db, false).Add(me(t), site(t).URL)
 	if len(res) != 1 || !strings.Contains(res[0].Error, "private network") {
 		t.Fatalf("got %+v", res)
 	}
 }
 
 func TestOPMLRoundTrip(t *testing.T) {
-	_, feeds := setup(t)
+	_, fetch := setup(t)
 	var buf bytes.Buffer
-	writeOPML(&buf, []Feed{{Title: "A & B", URL: site(t).URL + "/posts.xml"}})
+	feeds.WriteOPML(&buf, []store.Feed{{Title: "A & B", URL: site(t).URL + "/posts.xml"}})
 	nested := strings.Replace(buf.String(), "<body>", `<body><outline text="Folder">`, 1)
 	nested = strings.Replace(nested, "</body>", `</outline></body>`, 1)
-	res, err := feeds.Add(me(t), nested)
+	res, err := fetch.Add(me(t), nested)
 	if err != nil || len(res) != 1 || res[0].Title != "A & B" || !res[0].New {
 		t.Fatalf("%+v %v", res, err)
 	}
 }
 
 func TestPagingAndState(t *testing.T) {
-	store, _ := setup(t)
-	id, _, _ := store.AddFeed(me(t), "https://example.com/f", "F", "")
+	db, _ := setup(t)
+	id, _, _ := db.AddFeed(me(t), "https://example.com/f", "F", "")
 	now := time.Now().Unix()
-	store.SaveItems(me(t), id, []Item{{GUID: "a", Title: "100% a", Published: now}, {GUID: "b", Title: "b", Published: now}, {GUID: "c", Title: "c", Published: now - 5}})
+	db.SaveItems(me(t), id, []store.Item{{GUID: "a", Title: "100% a", Published: now}, {GUID: "b", Title: "b", Published: now}, {GUID: "c", Title: "c", Published: now - 5}})
 	var titles string
-	var q = ItemQuery{Limit: 1}
+	var q = store.ItemQuery{Limit: 1}
 	for range 3 {
-		page, err := store.Items(me(t), q)
+		page, err := db.Items(me(t), q)
 		if err != nil || len(page) != 1 {
 			t.Fatal(page, err)
 		}
@@ -116,26 +141,26 @@ func TestPagingAndState(t *testing.T) {
 	if titles != "b,100% a,c," {
 		t.Fatal(titles)
 	}
-	if found, _ := store.Items(me(t), ItemQuery{Search: "0%", Limit: 9}); len(found) != 1 {
+	if found, _ := db.Items(me(t), store.ItemQuery{Search: "0%", Limit: 9}); len(found) != 1 {
 		t.Fatal("search should match % literally", found)
 	}
-	if recent, _ := store.Items(me(t), ItemQuery{Since: now - 1, Limit: 9}); len(recent) != 2 {
+	if recent, _ := db.Items(me(t), store.ItemQuery{Since: now - 1, Limit: 9}); len(recent) != 2 {
 		t.Fatal("since should leave out older items", recent)
 	}
 	yes := true
-	store.SetState(me(t), []int64{1}, nil, &yes)
-	if it, _ := store.Item(me(t), 1); !it.Saved || it.Read {
+	db.SetState(me(t), []int64{1}, nil, &yes)
+	if it, _ := db.Item(me(t), 1); !it.Saved || it.Read {
 		t.Fatalf("%+v", it)
 	}
-	store.DeleteFeed(me(t), id)
-	if left, _ := store.Items(me(t), ItemQuery{Limit: 9}); len(left) != 0 {
+	db.DeleteFeed(me(t), id)
+	if left, _ := db.Items(me(t), store.ItemQuery{Limit: 9}); len(left) != 0 {
 		t.Fatal("items should go with their feed")
 	}
 }
 
 func TestAPI(t *testing.T) {
-	store, feeds := setup(t)
-	h := AsOwner(Routes(store, feeds, NewAI(store, feeds, "", ""), &Nightly{}, nil))
+	db, fetch := setup(t)
+	h := AsOwner(newServer(db, fetch, nil).Routes())
 	do := func(method, path, body string, header ...string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
 		for i := 0; i < len(header); i += 2 {
@@ -154,7 +179,7 @@ func TestAPI(t *testing.T) {
 	if w := do("POST", "/api/feeds", site(t).URL); w.Code != 200 {
 		t.Fatal(w.Code, w.Body)
 	}
-	var list struct{ Items []Item }
+	var list struct{ Items []store.Item }
 	json.Unmarshal(do("GET", "/api/items?view=unread", "").Body.Bytes(), &list)
 	if len(list.Items) != 1 {
 		t.Fatalf("%+v", list)
@@ -174,7 +199,7 @@ func TestAPI(t *testing.T) {
 }
 
 func TestAI(t *testing.T) {
-	store, feeds := setup(t)
+	db, fetch := setup(t)
 	asked := 0
 	ollama := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		asked++
@@ -182,28 +207,28 @@ func TestAI(t *testing.T) {
 			"content": `{"bio": "Sells blogs.", "ai_signs": ["Generic"], "human_signs": ["Funny"], "ai_likelihood": 80}`}})
 	}))
 	t.Cleanup(ollama.Close)
-	ai := NewAI(store, feeds, ollama.URL, "m")
+	model := ai.New(db, fetch, ollama.URL, "m")
 	blog := site(t).URL
-	id, _, _ := store.AddFeed(me(t), blog+"/posts.xml", "Blog", blog)
+	id, _, _ := db.AddFeed(me(t), blog+"/posts.xml", "Blog", blog)
 	now := time.Now().Unix()
-	store.SaveItems(me(t), id, []Item{
+	db.SaveItems(me(t), id, []store.Item{
 		{GUID: "long", Content: strings.Repeat("word ", 200), Published: now},
 		{GUID: "short", Content: "hi", Published: now},
 		{GUID: "old", Content: strings.Repeat("word ", 200), Published: 1e9},
 	})
 	for itemID, want := range map[int64]int{1: 80, 2: -1, 3: 0} {
-		it, _ := store.Item(me(t), itemID)
-		if c, err := ai.Check(me(t), it); err != nil || c.Score != want || len(c.Reasons) != 1 {
+		it, _ := db.Item(me(t), itemID)
+		if c, err := model.Check(me(t), it); err != nil || c.Score != want || len(c.Reasons) != 1 {
 			t.Fatalf("item %d: %+v %v", itemID, c, err)
 		}
 	}
-	it, _ := store.Item(me(t), 1)
-	ai.Check(me(t), it)
+	it, _ := db.Item(me(t), 1)
+	model.Check(me(t), it)
 	if asked != 1 {
 		t.Fatalf("asked the model %d times, want 1 (then cached)", asked)
 	}
 	for range 2 {
-		if w, err := ai.Writer(me(t), it); err != nil || w.Bio != "Sells blogs." || w.Source == "" {
+		if w, err := model.Writer(me(t), it); err != nil || w.Bio != "Sells blogs." || w.Source == "" {
 			t.Fatalf("%+v %v", w, err)
 		}
 	}
@@ -213,12 +238,12 @@ func TestAI(t *testing.T) {
 }
 
 func TestStrangersCanOnlyRead(t *testing.T) {
-	store, feeds := setup(t)
-	id, _, _ := store.AddFeed(me(t), "https://example.com/feed?key=SECRET", "F", "")
-	store.SaveItems(me(t), id, []Item{{GUID: "a", Title: "a", Content: "x", Published: time.Now().Unix()}})
+	db, fetch := setup(t)
+	id, _, _ := db.AddFeed(me(t), "https://example.com/feed?key=SECRET", "F", "")
+	db.SaveItems(me(t), id, []store.Item{{GUID: "a", Title: "a", Content: "x", Published: time.Now().Unix()}})
 	yes := true
-	store.SetState(me(t), []int64{1}, &yes, nil)
-	door := FrontDoor(store, Routes(store, feeds, NewAI(store, feeds, "", ""), &Nightly{}, nil), PublicRoutes(store, nil), "")
+	db.SetState(me(t), []int64{1}, &yes, nil)
+	door := FrontDoor(db, newServer(db, fetch, nil).Routes(), newServer(db, fetch, nil).PublicRoutes(), "")
 	do := func(method, path string, header ...string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, strings.NewReader(`{"ids":[1],"saved":true}`))
 		for i := 0; i < len(header); i += 2 {
@@ -242,14 +267,14 @@ func TestStrangersCanOnlyRead(t *testing.T) {
 	if w := do("GET", "/metrics"); w.Code != 404 {
 		t.Error("stranger could read metrics")
 	}
-	for _, path := range []string{"/", "/app.js", "/sw.js", "/api/feeds", "/api/items?view=unread", "/api/items/1"} {
+	for _, path := range []string{"/", "/app.css", "/js/main.js", "/sw.js", "/api/feeds", "/api/items?view=unread", "/api/items/1"} {
 		w := do("GET", path)
 		body := w.Body.String()
 		if w.Code != 200 || w.Header().Get("X-Dayline-Public") == "" || strings.Contains(body, "SECRET") || strings.Contains(body, `"read":true`) {
 			t.Errorf("GET %s: %d %s", path, w.Code, body)
 		}
 	}
-	if feeds, _ := store.Feeds(me(t)); len(feeds) != 1 {
+	if list, _ := db.Feeds(me(t)); len(list) != 1 {
 		t.Fatal("a stranger deleted a feed")
 	}
 	me := []string{"Tailscale-User-Login", "me@example.com"}
@@ -262,10 +287,10 @@ func TestStrangersCanOnlyRead(t *testing.T) {
 }
 
 func TestMetrics(t *testing.T) {
-	store, feeds := setup(t)
-	store.AddFeed(me(t), "https://example.com/a?key=SECRET", "Same", "")
-	store.AddFeed(me(t), "https://example.com/b", "Same", "") // equal titles must not break collection
-	h := AsOwner(Routes(store, feeds, NewAI(store, feeds, "", ""), &Nightly{}, nil))
+	db, fetch := setup(t)
+	db.AddFeed(me(t), "https://example.com/a?key=SECRET", "Same", "")
+	db.AddFeed(me(t), "https://example.com/b", "Same", "") // equal titles must not break collection
+	h := AsOwner(newServer(db, fetch, nil).Routes())
 	get := func(path string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
@@ -286,7 +311,7 @@ func TestMetrics(t *testing.T) {
 }
 
 func TestNightlyLabels(t *testing.T) {
-	store, feeds := setup(t)
+	db, fetch := setup(t)
 	score, asked := 76, 0
 	ollama := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		asked++
@@ -295,39 +320,39 @@ func TestNightlyLabels(t *testing.T) {
 		score-- // the next article gets 75, which is not above 75
 	}))
 	t.Cleanup(ollama.Close)
-	id, _, _ := store.AddFeed(me(t), "https://example.com/f", "F", "")
+	id, _, _ := db.AddFeed(me(t), "https://example.com/f", "F", "")
 	now, long := time.Now().Unix(), strings.Repeat("word ", 200)
-	store.SaveItems(me(t), id, []Item{
+	db.SaveItems(me(t), id, []store.Item{
 		{GUID: "newest", Content: long, Published: now}, {GUID: "next", Content: long, Published: now - 9},
 		{GUID: "short", Content: "hi", Published: now - 10}, {GUID: "old", Content: long, Published: 1e9},
 	})
-	n := &Nightly{store: store, feeds: feeds, ai: NewAI(store, feeds, ollama.URL, "m")}
+	n := ai.NewNightly(db, fetch, ai.New(db, fetch, ollama.URL, "m"))
 	n.Check(me(t), 0)
 	n.Check(me(t), 0) // nothing left to ask about
 	if asked != 2 {
 		t.Fatalf("asked %d times, want 2", asked)
 	}
-	items, _ := store.Items(me(t), ItemQuery{Limit: 9})
+	items, _ := db.Items(me(t), store.ItemQuery{Limit: 9})
 	for i, want := range []bool{true, false, false, false} {
 		if items[i].LooksAI != want {
 			t.Errorf("item %d labeled %v", i, items[i].LooksAI)
 		}
 	}
-	if it, _ := store.Item(me(t), 1); !it.LooksAI {
+	if it, _ := db.Item(me(t), 1); !it.LooksAI {
 		t.Error("open article lost its label")
 	}
 	w := httptest.NewRecorder()
-	PublicRoutes(store, nil).ServeHTTP(w, httptest.NewRequest("GET", "/api/items", nil))
+	newServer(db, fetch, nil).PublicRoutes().ServeHTTP(w, httptest.NewRequest("GET", "/api/items", nil))
 	if strings.Contains(w.Body.String(), "looksAI") {
 		t.Error("labels are public")
 	}
 }
 
 func TestProgress(t *testing.T) {
-	store, feeds := setup(t)
-	id, _, _ := store.AddFeed(me(t), "https://example.com/f", "F", "")
-	store.SaveItems(me(t), id, []Item{{GUID: "a", Published: time.Now().Unix()}})
-	h := AsOwner(Routes(store, feeds, NewAI(store, feeds, "", ""), &Nightly{}, nil))
+	db, fetch := setup(t)
+	id, _, _ := db.AddFeed(me(t), "https://example.com/f", "F", "")
+	db.SaveItems(me(t), id, []store.Item{{GUID: "a", Published: time.Now().Unix()}})
+	h := AsOwner(newServer(db, fetch, nil).Routes())
 	save := func(body string) int {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest("POST", "/api/items/state", strings.NewReader(body)))
@@ -342,12 +367,12 @@ func TestProgress(t *testing.T) {
 			t.Fatal(code, body)
 		}
 	}
-	it, _ := store.Item(me(t), 1)
+	it, _ := db.Item(me(t), 1)
 	if it.Progress == nil || it.Progress.Block != 12.5 || it.Progress.Percent != 40 || it.Read {
 		t.Fatalf("%+v %+v", it, it.Progress)
 	}
 	reading := func() int {
-		items, err := store.Items(me(t), ItemQuery{View: "reading", Limit: 9})
+		items, err := db.Items(me(t), store.ItemQuery{View: "reading", Limit: 9})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -358,7 +383,7 @@ func TestProgress(t *testing.T) {
 	}
 	for _, path := range []string{"/api/items/1", "/api/items", "/api/items?view=reading"} {
 		w := httptest.NewRecorder()
-		PublicRoutes(store, nil).ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		newServer(db, fetch, nil).PublicRoutes().ServeHTTP(w, httptest.NewRequest("GET", path, nil))
 		if w.Code != 200 || strings.Contains(w.Body.String(), "progress") {
 			t.Error("progress is public at", path)
 		}
@@ -370,81 +395,41 @@ func TestProgress(t *testing.T) {
 }
 
 func TestGroups(t *testing.T) {
-	store, feeds := setup(t)
+	db, fetch := setup(t)
 	answer := "design"
 	ollama := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]any{"message": map[string]string{"content": `{"group": "` + answer + `"}`}})
 	}))
 	t.Cleanup(ollama.Close)
-	id, _, _ := store.AddFeed(me(t), "https://example.com/f", "F", "")
-	store.SaveItems(me(t), id, []Item{{GUID: "a", Published: 2}, {GUID: "b", Published: 1}})
-	n := &Nightly{store: store, feeds: feeds, ai: NewAI(store, feeds, ollama.URL, "m")}
+	id, _, _ := db.AddFeed(me(t), "https://example.com/f", "F", "")
+	db.SaveItems(me(t), id, []store.Item{{GUID: "a", Published: 2}, {GUID: "b", Published: 1}})
+	n := ai.NewNightly(db, fetch, ai.New(db, fetch, ollama.URL, "m"))
 	n.SortIntoGroups(me(t), 1) // only the newest
 	answer = "made-up"
 	n.SortIntoGroups(me(t), 0)
-	items, err := store.Items(me(t), ItemQuery{Group: "design", Limit: 9})
+	items, err := db.Items(me(t), store.ItemQuery{Group: "design", Limit: 9})
 	if err != nil || len(items) != 1 || items[0].Group != "design" {
 		t.Fatalf("%+v %v", items, err)
 	}
-	if left, _ := store.Ungrouped(me(t)); len(left) != 1 {
+	if left, _ := db.Ungrouped(me(t), ai.GroupIDs()); len(left) != 1 {
 		t.Fatal("a made-up group was accepted", left)
 	}
-	store.SetGroup(me(t), 1, "retired") // no longer in the list
-	if left, _ := store.Ungrouped(me(t)); len(left) != 2 {
+	db.SetGroup(me(t), 1, "retired") // no longer in the list
+	if left, _ := db.Ungrouped(me(t), ai.GroupIDs()); len(left) != 2 {
 		t.Fatal("an article in a removed group should be sorted again", left)
 	}
 }
 
-func TestUpgradeKeepsYourData(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "old.db")
-	store, err := OpenStore(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now().Unix()
-	for _, q := range []string{ // put it back how it was before there were people
-		`DELETE FROM users`, `PRAGMA user_version = 0`,
-		`INSERT INTO feeds (id, url, title) VALUES (1, 'https://example.com/f', 'F')`,
-		fmt.Sprintf(`INSERT INTO items (id, feed_id, guid, title, published, read, saved) VALUES
-			(1, 1, 'a', 'read and liked', %d, 1, 1), (2, 1, 'b', 'unread', %d, 0, 0), (3, 1, 'c', 'old', 1000001, 1, 0), (4, 1, 'd', 'old but unread', 1000001, 0, 0)`, now, now-5),
-		`INSERT INTO progress VALUES (1, 12.5, 40, 5000)`,
-	} {
-		if _, err := store.db.Exec(q); err != nil {
-			t.Fatal(q, err)
-		}
-	}
-	store.Close()
-	for range 2 { // the second time, there must be nothing left to do
-		if store, err = OpenStore(path); err != nil {
-			t.Fatal(err)
-		}
-		defer store.Close()
-	}
-	count := func(view string) int {
-		items, err := store.Items(me(t), ItemQuery{View: view, Limit: 9})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return len(items)
-	}
-	if count("unread") != 2 || count("saved") != 1 || count("all") != 4 || count("read") != 1 || count("reading") != 1 {
-		t.Fatal(count("unread"), count("saved"), count("all"), count("read"), count("reading"))
-	}
-	if it, _ := store.Item(me(t), 1); it.Progress == nil || it.Progress.Percent != 40 || !it.Read || !it.Saved {
-		t.Fatalf("%+v", it)
-	}
-}
-
 func TestReadView(t *testing.T) {
-	store, _ := setup(t)
-	id, _, _ := store.AddFeed(me(t), "https://example.com/f", "F", "")
+	db, _ := setup(t)
+	id, _, _ := db.AddFeed(me(t), "https://example.com/f", "F", "")
 	now := time.Now().Unix()
-	store.SaveItems(me(t), id, []Item{{GUID: "a", Published: now}, {GUID: "b", Published: now}, {GUID: "c", Published: now}})
+	db.SaveItems(me(t), id, []store.Item{{GUID: "a", Published: now}, {GUID: "b", Published: now}, {GUID: "c", Published: now}})
 	yes, no := true, false
-	store.SetState(me(t), []int64{1}, &yes, nil)
-	store.MarkAllRead(me(t), 0, 99, 0) // not the same as reading them
+	db.SetState(me(t), []int64{1}, &yes, nil)
+	db.MarkAllRead(me(t), 0, 99, 0) // not the same as reading them
 	read := func() (ids []int64) {
-		items, _ := store.Items(me(t), ItemQuery{View: "read", Limit: 9})
+		items, _ := db.Items(me(t), store.ItemQuery{View: "read", Limit: 9})
 		for _, it := range items {
 			ids = append(ids, it.ID)
 		}
@@ -453,17 +438,17 @@ func TestReadView(t *testing.T) {
 	if got := fmt.Sprint(read()); got != "[1]" {
 		t.Fatal(got)
 	}
-	store.SetState(me(t), []int64{2}, &yes, nil)
-	store.SetState(me(t), []int64{1}, &no, nil)
-	store.SetState(me(t), []int64{2}, nil, &yes) // liking doesn't change it
+	db.SetState(me(t), []int64{2}, &yes, nil)
+	db.SetState(me(t), []int64{1}, &no, nil)
+	db.SetState(me(t), []int64{2}, nil, &yes) // liking doesn't change it
 	if got := fmt.Sprint(read()); got != "[2]" {
 		t.Fatal(got)
 	}
 }
 
 func TestFriends(t *testing.T) {
-	store, feeds := setup(t)
-	door := FrontDoor(store, Routes(store, feeds, NewAI(store, feeds, "", ""), &Nightly{}, nil), PublicRoutes(store, nil), "me@example.com")
+	db, fetch := setup(t)
+	door := FrontDoor(db, newServer(db, fetch, nil).Routes(), newServer(db, fetch, nil).PublicRoutes(), "me@example.com")
 	do := func(method, path, body string, header ...string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
 		for i := 0; i < len(header); i += 2 {
@@ -501,14 +486,14 @@ func TestFriends(t *testing.T) {
 		t.Fatalf("weak cookie: %+v", c)
 	}
 	sam := []string{"Cookie", c.Name + "=" + c.Value}
-	var raw string
-	store.db.QueryRow(`SELECT hash FROM sessions`).Scan(&raw)
-	if raw == c.Value {
+	var hashed string
+	raw(t, paths[db]).QueryRow(`SELECT hash FROM sessions`).Scan(&hashed)
+	if hashed == c.Value {
 		t.Fatal("the session is stored unhashed")
 	}
 
 	// Forged cookies are strangers.
-	for _, bad := range []string{"x", raw, ""} {
+	for _, bad := range []string{"x", hashed, ""} {
 		must(do("GET", "/api/me", "", "Cookie", c.Name+"="+bad), 403, "forged cookie")
 	}
 
@@ -529,7 +514,7 @@ func TestFriends(t *testing.T) {
 	must(do("GET", "/api/people/3/feeds", "", sam...), 404, "friend seeing another friend's feeds")
 
 	// Each person has their own feeds and their own state.
-	var mine, theirs struct{ Items []Item }
+	var mine, theirs struct{ Items []store.Item }
 	json.Unmarshal(do("GET", "/api/items", "", owner...).Body.Bytes(), &mine)
 	json.Unmarshal(do("GET", "/api/items", "", sam...).Body.Bytes(), &theirs)
 	if len(mine.Items) != 2 || len(theirs.Items) != 2 || mine.Items[0].ID == theirs.Items[0].ID {
@@ -537,7 +522,7 @@ func TestFriends(t *testing.T) {
 	}
 	ownersItem, samsItem := mine.Items[0].ID, theirs.Items[0].ID
 	must(do("GET", fmt.Sprint("/api/items/", ownersItem), "", sam...), 404, "friend opening an article they don't follow")
-	must(do("POST", fmt.Sprint("/api/threads/", ownersItem), `{"text":"hi"}`, sam...), 404, "commenting on an article they can't see")
+	must(do("POST", fmt.Sprint("/api/items/", ownersItem, "/comments"), `{"text":"hi"}`, sam...), 404, "commenting on an article they can't see")
 
 	// The owner follows one of Sam's feeds, without learning its address.
 	must(do("POST", "/api/people/2/feeds/2", "", owner...), 200, "adding a friend's feed")
@@ -554,36 +539,58 @@ func TestFriends(t *testing.T) {
 		t.Fatal("state shared between people", w.Body)
 	}
 
-	// Talking.
-	must(do("POST", fmt.Sprint("/api/threads/", samsItem), `{"text":"<b>look</b>"}`, sam...), 200, "commenting")
-	must(do("POST", "/api/threads/0", `{"text":"hello"}`, sam...), 200, "chatting")
-	must(do("POST", "/api/threads/0", `{"text":"  "}`, sam...), 422, "saying nothing")
-	var threads []Thread
-	read := func(who []string) {
-		threads = nil
-		json.Unmarshal(must(do("GET", "/api/threads", "", who...), 200, "threads").Body.Bytes(), &threads)
+	// Comments, highlights and replies.
+	comments := fmt.Sprint("/api/items/", samsItem, "/comments")
+	var first store.Comment
+	json.Unmarshal(must(do("POST", comments, `{"text":"<b>look</b>","quote":"  New\n post ","block":2}`, sam...), 200, "commenting").Body.Bytes(), &first)
+	if first.Quote != "New post" || first.Block != 2 || first.Name != "Samantha" || first.ParentID != 0 {
+		t.Fatalf("%+v", first)
 	}
-	read(owner)
-	if len(threads) != 2 || threads[0].ID != 0 || threads[0].Unread != 1 || threads[0].Name != "Samantha" || threads[1].ID != samsItem {
-		t.Fatalf("%+v", threads)
+	must(do("POST", comments, `{"text":"  "}`, sam...), 422, "saying nothing")
+	must(do("POST", comments, `{"text":"x","quote":"`+strings.Repeat("y", 1001)+`"}`, sam...), 422, "highlighting a whole book")
+	must(do("POST", comments, `{"text":"x","parentId":999}`, sam...), 404, "replying to nothing")
+	must(do("POST", "/api/threads/0", `{"text":"hello"}`, sam...), 404, "chatting, which is gone")
+	var inbox store.Inbox
+	check := func(who []string) {
+		inbox = store.Inbox{}
+		json.Unmarshal(must(do("GET", "/api/inbox", "", who...), 200, "inbox").Body.Bytes(), &inbox)
 	}
-	must(do("GET", "/api/threads/0", "", owner...), 200, "reading the chat")
-	if read(owner); threads[0].Unread != 0 || threads[1].Unread != 1 {
-		t.Fatalf("%+v", threads)
+	if check(owner); inbox.Unread != 1 || len(inbox.Entries) != 1 || inbox.Entries[0].ItemID != samsItem || inbox.Entries[0].Text != "<b>look</b>" || inbox.Entries[0].ToMe {
+		t.Fatalf("%+v", inbox)
 	}
-	if read(sam); threads[0].Unread != 0 {
-		t.Fatal("your own messages shouldn't be unread")
+	if check(sam); inbox.Unread != 0 || len(inbox.Entries) != 0 {
+		t.Fatal("your own comments shouldn't be in your inbox", inbox)
 	}
-	must(do("POST", "/api/threads/0", `{"text":"hi Sam"}`, owner...), 200, "owner chatting")
-	must(do("DELETE", "/api/comments/3", "", sam...), 200, "deleting someone else's comment")
-	var comments []Comment
-	json.Unmarshal(do("GET", "/api/threads/0", "", sam...).Body.Bytes(), &comments)
-	if len(comments) != 2 {
-		t.Fatal("a friend deleted the owner's comment")
+	var reply store.Comment
+	json.Unmarshal(must(do("POST", comments, fmt.Sprintf(`{"text":"hi Sam","parentId":%d}`, first.ID), owner...), 200, "replying").Body.Bytes(), &reply)
+	var nested store.Comment // a reply to a reply joins the thread
+	json.Unmarshal(must(do("POST", comments, fmt.Sprintf(`{"text":"hey","parentId":%d}`, reply.ID), sam...), 200, "replying").Body.Bytes(), &nested)
+	if reply.ParentID != first.ID || nested.ParentID != first.ID {
+		t.Fatal(reply, nested)
+	}
+	if check(sam); inbox.Unread != 1 || !inbox.Entries[0].ToMe || !inbox.Entries[0].Unread {
+		t.Fatalf("a reply should reach you: %+v", inbox)
+	}
+	must(do("POST", "/api/inbox/seen", "{}", sam...), 200, "marking all read")
+	if check(sam); inbox.Unread != 0 || inbox.Entries[0].Unread {
+		t.Fatalf("%+v", inbox)
+	}
+	if check(owner); inbox.Unread != 2 {
+		t.Fatalf("%+v", inbox)
+	}
+	must(do("GET", comments, "", owner...), 200, "reading the comments")
+	if check(owner); inbox.Unread != 0 {
+		t.Fatal("reading comments should mark them seen", inbox)
+	}
+	must(do("DELETE", fmt.Sprint("/api/comments/", reply.ID), "", sam...), 404, "deleting someone else's comment")
+	var list []store.Comment
+	json.Unmarshal(do("GET", comments, "", sam...).Body.Bytes(), &list)
+	if len(list) != 3 {
+		t.Fatal("a friend deleted the owner's comment", list)
 	}
 
 	// Strangers see none of it.
-	for _, path := range []string{"/api/threads", "/api/threads/0", "/api/me", "/api/people/1/feeds"} {
+	for _, path := range []string{"/api/inbox", comments, "/api/me", "/api/people/1/feeds"} {
 		must(do("GET", path, ""), 403, "stranger opening "+path)
 	}
 
@@ -600,18 +607,18 @@ func TestFriends(t *testing.T) {
 
 	// Invitations expire.
 	late := invite()
-	store.db.Exec(`UPDATE links SET expires = 1`)
+	raw(t, paths[db]).Exec(`UPDATE links SET expires = 1`)
 	must(do("POST", "/api/join", `{"token":"`+late+`"}`), 422, "expired invitation")
-	if _, err := store.SessionUser(t.Context(), "nope"); err != sql.ErrNoRows {
+	if _, err := db.SessionUser(t.Context(), "nope"); err != sql.ErrNoRows {
 		t.Fatal(err)
 	}
 }
 
 func TestFriendLimits(t *testing.T) {
-	store, feeds := setup(t)
-	sam, _ := store.AddPerson(me(t), "Sam")
-	if _, err := feeds.Add(as(t.Context(), sam), strings.Repeat("a.example ", 1)+strings.Join(func() (l []string) {
-		for i := range friendFeeds + 1 {
+	db, fetch := setup(t)
+	sam, _ := db.AddPerson(me(t), "Sam")
+	if _, err := fetch.Add(viewer.As(t.Context(), sam), strings.Repeat("a.example ", 1)+strings.Join(func() (l []string) {
+		for i := range feeds.FriendFeeds + 1 {
 			l = append(l, fmt.Sprintf("a%d.example", i))
 		}
 		return
@@ -619,7 +626,7 @@ func TestFriendLimits(t *testing.T) {
 		t.Fatal("a friend can add endless feeds", err)
 	}
 	r := httptest.NewRequest("GET", "/", nil)
-	r = r.WithContext(as(r.Context(), sam))
+	r = r.WithContext(viewer.As(r.Context(), sam))
 	var err error
 	for range 7 {
 		err = slowDown(r, "test", 5)
@@ -636,7 +643,7 @@ func TestLogin(t *testing.T) {
 }
 
 func testLogin(t *testing.T, way string) {
-	store, feeds := setup(t)
+	db, fetch := setup(t)
 	claims := map[string]any{} // what Google says
 	githubID := 7              // what GitHub says
 	githubToken := "tok"
@@ -663,9 +670,14 @@ func testLogin(t *testing.T, way string) {
 		}
 	}))
 	t.Cleanup(fake.Close)
-	l := &Login{store: store, address: "https://me.example", ownerEmail: "owner@example.com", urls: loginURLs{
-		"https://there.example/google", fake.URL + "/google", "https://there.example/github", fake.URL + "/github", fake.URL, "https://there.example/new"}}
-	door := FrontDoor(store, Routes(store, feeds, NewAI(store, feeds, "", ""), &Nightly{}, l), PublicRoutes(store, l), "owner@example.com")
+	cfg := auth.Config{Address: "https://me.example", OwnerEmail: "owner@example.com", Endpoints: &auth.Endpoints{
+		GoogleAuth: "https://there.example/google", GoogleToken: fake.URL + "/google", GitHubAuth: "https://there.example/github",
+		GitHubToken: fake.URL + "/github", GitHubAPI: fake.URL, GitHubNew: "https://there.example/new"}}
+	l, err := auth.NewLogin(t.Context(), db, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	door := FrontDoor(db, newServer(db, fetch, l).Routes(), newServer(db, fetch, l).PublicRoutes(), "owner@example.com")
 	owner := &http.Cookie{}
 	get := func(path string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("GET", path, nil)
@@ -686,7 +698,9 @@ func testLogin(t *testing.T, way string) {
 		t.Fatal(to)
 	}
 	if way == "google" {
-		l.google = app{"client", "shh"}
+		cfg.GoogleClientID, cfg.GoogleSecret = "client", "shh"
+		l, _ = auth.NewLogin(t.Context(), db, cfg)
+		door = FrontDoor(db, newServer(db, fetch, l).Routes(), newServer(db, fetch, l).PublicRoutes(), "owner@example.com")
 	} else {
 		if w := get("/setup/github"); w.Code != 404 {
 			t.Fatal("a stranger could set up GitHub", w.Code)
@@ -709,9 +723,9 @@ func testLogin(t *testing.T, way string) {
 		if to := get("/auth/github/created?code=new&state=" + state).Header().Get("Location"); to != "/#/github-failed" {
 			t.Fatal("setup state worked twice", to)
 		}
-		again, err := NewLogin(t.Context(), store) // it's remembered
-		if err != nil || again.github.secret != "shh" || again.githubUser != "42" {
-			t.Fatal(again.github, again.githubUser, err)
+		again, err := auth.NewLogin(t.Context(), db, cfg) // it's remembered
+		if err != nil || fmt.Sprint(again.Ways()) != "[github]" {
+			t.Fatal(again.Ways(), err)
 		}
 	}
 
@@ -735,7 +749,7 @@ func testLogin(t *testing.T, way string) {
 		}
 		done := get("/auth/"+way+"/callback?"+back.Encode(), w.Result().Cookies()...)
 		for _, c := range done.Result().Cookies() {
-			if c.Name == cookieName && c.MaxAge > 0 {
+			if c.Name == "__Host-dayline" && c.MaxAge > 0 {
 				return done.Header().Get("Location"), c
 			}
 		}
@@ -755,8 +769,8 @@ func testLogin(t *testing.T, way string) {
 	if to, c := trip("made-up", nil); to != "/#/not-invited" || c != nil {
 		t.Fatal("got in with a made-up invitation", to)
 	}
-	sam, _ := store.AddPerson(me(t), "Sam")
-	out, _ := newLink(me(t), store, sam)
+	sam, _ := db.AddPerson(me(t), "Sam")
+	out, _ := newLink(me(t), db, sam)
 	invite := out.(map[string]string)["token"]
 
 	bad := map[string]func(url.Values){
@@ -812,7 +826,7 @@ func testLogin(t *testing.T, way string) {
 	if door.ServeHTTP(w, r); w.Code != 403 {
 		t.Fatal(w.Code)
 	}
-	store.RemovePerson(me(t), sam)
+	db.RemovePerson(me(t), sam)
 	if to, c := trip("", nil); to != "/#/not-invited" || c != nil {
 		t.Fatal("removed friend got back in", to)
 	}

@@ -4,7 +4,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 ARG VERSION=dev
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=$VERSION" -o /out/dayline . && mkdir /out/data
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/natejsimonsen/dayline/internal/telemetry.Version=$VERSION" -o /out/dayline ./cmd/dayline && mkdir /out/data
 
 # No shell, no packages, not root: just the binary, TLS certificates and /data.
 FROM gcr.io/distroless/static-debian12:nonroot

@@ -1,4 +1,4 @@
-package main
+package ai
 
 import (
 	"context"
@@ -7,22 +7,25 @@ import (
 	"strings"
 	"sync"
 	"time"
-	_ "time/tzdata" // the container has no time zones of its own
 
+	"github.com/natejsimonsen/dayline/internal/feeds"
+	"github.com/natejsimonsen/dayline/internal/store"
+	"github.com/natejsimonsen/dayline/internal/telemetry"
 	"go.opentelemetry.io/otel/attribute"
 )
-
-// An article scoring above this gets an AI label.
-const labelAbove = 75
 
 // Nightly checks every article it hasn't seen yet for AI writing. It runs while
 // you sleep because each article keeps the model busy for about 20 seconds.
 type Nightly struct {
-	store   *Store
-	feeds   *Feeds
+	store   *store.Store
+	feeds   *feeds.Feeds
 	ai      *AI
 	running sync.Mutex // Check
 	sorting sync.Mutex // SortIntoGroups
+}
+
+func NewNightly(db *store.Store, f *feeds.Feeds, a *AI) *Nightly {
+	return &Nightly{store: db, feeds: f, ai: a}
 }
 
 // Run starts a check at the same time every day, such as "02:00", and stops it
@@ -62,7 +65,7 @@ func (n *Nightly) Check(ctx context.Context, limit int) {
 	defer n.running.Unlock()
 	start, checked, labeled, failures := time.Now(), 0, 0, 0
 	slog.Info("nightly check started")
-	items, err := n.store.Unchecked(ctx, chatGPT)
+	items, err := n.store.Unchecked(ctx, ChatGPT)
 	for _, id := range items {
 		if ctx.Err() != nil || (limit > 0 && checked >= limit) {
 			break
@@ -82,7 +85,7 @@ func (n *Nightly) Check(ctx context.Context, limit int) {
 		}
 		failures = 0
 		checked++
-		if score > labelAbove {
+		if score > store.LabelAbove {
 			labeled++
 		}
 	}
@@ -94,14 +97,14 @@ func (n *Nightly) Check(ctx context.Context, limit int) {
 }
 
 func (n *Nightly) checkOne(ctx context.Context, id int64) (score int, err error) {
-	ctx, done := step(ctx, "nightly check", attribute.Int64("item.id", id))
+	ctx, done := telemetry.Step(ctx, "nightly check", attribute.Int64("item.id", id))
 	defer func() { done(err) }()
 	it, err := n.store.Item(ctx, id)
 	if err != nil {
 		return 0, err
 	}
 	// Feeds that send only a teaser need their page fetched before there's enough to judge.
-	if it.Full == "" && it.URL != "" && len(strings.Fields(plain(it.Content))) < minWords {
+	if it.Full == "" && it.URL != "" && len(strings.Fields(feeds.Plain(it.Content))) < minWords {
 		if full, err := n.feeds.FullText(ctx, it); err == nil {
 			it.Full = full
 		}

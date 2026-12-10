@@ -1,4 +1,4 @@
-package main
+package ai
 
 import (
 	"context"
@@ -7,6 +7,9 @@ import (
 	"log/slog"
 	"strings"
 	"time"
+
+	"github.com/natejsimonsen/dayline/internal/feeds"
+	"github.com/natejsimonsen/dayline/internal/store"
 )
 
 // Group is a subject that articles are sorted into.
@@ -16,10 +19,10 @@ type Group struct {
 	About string `json:"-"` // tells the AI model what belongs here
 }
 
-// groups is the whole list. The model has to pick one of these; it can't make
+// Groups is the whole list. The model has to pick one of these; it can't make
 // up its own. Add, remove or reword them freely: articles in a group that no
 // longer exists are sorted again.
-var groups = []Group{
+var Groups = []Group{
 	{"ai", "AI", "artificial intelligence: language models, coding agents, machine learning, and their effects"},
 	{"code", "Programming", "writing software: languages, editors, libraries, web development, debugging, software design"},
 	{"systems", "Infrastructure", "what software runs on: servers, networks, cloud, databases, operating systems, hardware, homelabs"},
@@ -32,9 +35,10 @@ var groups = []Group{
 	{"other", "Other", "anything that truly fits none of these"},
 }
 
-func groupIDs() []string {
-	ids := make([]string, len(groups))
-	for i, g := range groups {
+// GroupIDs lists every group's id.
+func GroupIDs() []string {
+	ids := make([]string, len(Groups))
+	for i, g := range Groups {
 		ids[i] = g.ID
 	}
 	return ids
@@ -52,13 +56,13 @@ Title: %s
 Beginning: %s`
 
 // Group picks an article's group.
-func (a *AI) Group(ctx context.Context, it Item) (string, error) {
+func (a *AI) Group(ctx context.Context, it store.Item) (string, error) {
 	var list strings.Builder
-	for _, g := range groups {
+	for _, g := range Groups {
 		fmt.Fprintf(&list, "- %s: %s\n", g.ID, g.About)
 	}
-	text := strings.Fields(plain(it.Content))
-	if full := strings.Fields(plain(it.Full)); len(full) > len(text) {
+	text := strings.Fields(feeds.Plain(it.Content))
+	if full := strings.Fields(feeds.Plain(it.Full)); len(full) > len(text) {
 		text = full
 	}
 	if len(text) > 250 {
@@ -66,12 +70,12 @@ func (a *AI) Group(ctx context.Context, it Item) (string, error) {
 	}
 	var out struct{ Group string }
 	// The schema allows only these answers, so anything else is impossible.
-	schema := object(map[string]any{"group": map[string]any{"type": "string", "enum": groupIDs()}})
+	schema := object(map[string]any{"group": map[string]any{"type": "string", "enum": GroupIDs()}})
 	err := a.ask(ctx, "group", fmt.Sprintf(groupPrompt, list.String(), it.FeedTitle, it.Title, strings.Join(text, " ")), schema, &out)
 	if err != nil {
 		return "", err
 	}
-	for _, g := range groups {
+	for _, g := range Groups {
 		if g.ID == out.Group {
 			return g.ID, nil
 		}
@@ -82,12 +86,12 @@ func (a *AI) Group(ctx context.Context, it Item) (string, error) {
 // SortIntoGroups groups articles that aren't in one yet, newest first, until
 // ctx ends or it has done limit of them (0 for no limit).
 func (n *Nightly) SortIntoGroups(ctx context.Context, limit int) {
-	if n.ai.url == "" || !n.sorting.TryLock() {
+	if !n.ai.On() || !n.sorting.TryLock() {
 		return
 	}
 	defer n.sorting.Unlock()
 	start, sorted := time.Now(), 0
-	ids, err := n.store.Ungrouped(ctx)
+	ids, err := n.store.Ungrouped(ctx, GroupIDs())
 	if err != nil {
 		slog.Error("sorting into groups", "error", err)
 		return

@@ -8,8 +8,8 @@ file. Press `?` for the keyboard shortcuts.
 
 ## Run it
 
-    go run .                   # http://localhost:8090
-    docker compose up -d       # the same, in a container
+    go run ./cmd/dayline       # http://localhost:8090
+    docker compose up -d       # the same, in a container, with a voice for reading aloud
 
 | Variable | Default | |
 |---|---|---|
@@ -21,6 +21,10 @@ file. Press `?` for the keyboard shortcuts.
 | `NIGHTLY_AT` | off | When to check new articles for AI writing, such as `02:00` |
 | `OLLAMA_MODEL` | `gemma4:12b` | Which model to ask |
 | `ALLOW_PRIVATE_FEEDS` | off | `1` allows feeds hosted on your own network |
+| `TTS_URL` | off | A `/v1/audio/speech` API that reads articles aloud. `compose.yaml` runs [Kokoro](https://github.com/remsky/Kokoro-FastAPI) for this |
+| `TTS_VOICE` | `af_heart` | Which voice |
+| `TTS_API_KEY` | none | Only for a hosted voice, such as OpenAI's |
+| `KEEP_AUDIO_DAYS` | `14` | Recordings nobody has touched for this long are deleted |
 
 ## Deploy
 
@@ -34,13 +38,22 @@ passwordless sudo (for `tailscale serve`).
 
 To let anyone view your reader, add `TAILSCALE_MODE=funnel` to `.deploy.env`. The same
 address then works from anywhere through Tailscale Funnel: people on your tailnet get the
-full app, and everyone else gets a view-only copy (`public.go`).
+full app, and everyone else gets a view-only copy (`internal/server/public.go`).
+
+## Listen
+
+Every article published today is read aloud in the background, one at a time, as it
+arrives. Older ones get a "Make audio" button. Press Listen (`l`) in an article: the page
+follows the voice, scrolling moves the voice, and your place is saved either way, on every
+device. `5` lists everything that's ready to hear. On the Beelink's CPU, making the audio
+takes about as long as listening to it.
 
 ### Friends
 
 Open Friends (`p`), type a name, and send the link. It works once, within a week, and signs
-that browser in. Friends get their own feeds, favorites and reading place, and everyone
-can chat and comment on articles. This needs `TAILSCALE_MODE=funnel`, `PUBLIC_URL` (the
+that browser in. Friends get their own feeds, favorites and reading place. Select text in
+an article to comment on it, or comment at the end; replies and others' comments land in
+the Inbox (`n`). There is no general chat. This needs `TAILSCALE_MODE=funnel`, `PUBLIC_URL` (the
 address above) and `OWNER_LOGIN` (your Tailscale login) in `.deploy.env`.
 
 To have friends sign in with GitHub, press "Let friends sign in with GitHub" in Friends.
@@ -72,23 +85,21 @@ offline; likes and reads made offline are sent later. Browsers only allow this o
 
 There is no frontend build step: edit `web/` and restart.
 
-| File | What's in it |
+| Where | What's in it |
 |---|---|
-| `main.go` | Startup and configuration |
-| `store.go` | Database schema and every query |
-| `feeds.go` | Fetching, parsing, finding feeds, OPML |
-| `telemetry.go` | Metrics (`/metrics`), traces and logs |
-| `nightly.go` | Labels articles that read like AI, overnight |
-| `groups.go` | The subjects articles are sorted into. Edit the list to change them |
-| `ai.go` | The About panel: who wrote it, and was it AI |
-| `api.go` | HTTP routes |
-| `login.go` | Signing in with Google or GitHub |
-| `people.go` | Friends: invitations, sign-in, comments and chat |
-| `public.go` | The view-only copy for people outside your tailnet |
-| `web/app.js` | The interface. The sky colors are at the top |
+| `cmd/dayline` | Startup and configuration |
+| `internal/store` | Database schema, upgrades and every query |
+| `internal/feeds` | Fetching, parsing, finding feeds, OPML |
+| `internal/ai` | The About panel, the nightly AI-writing check, and groups (`groups.go`: edit the list to change them) |
+| `internal/audio` | Reading aloud: what's said, the voice, joining the pieces |
+| `internal/auth` | Invitations, sessions, Google and GitHub |
+| `internal/server` | HTTP routes, and the view-only copy for people outside your tailnet |
+| `internal/telemetry` | Metrics (`/metrics`), traces and logs |
+| `web/js` | The interface, one module per part. The sky colors are in `sky.js` |
 | `web/sw.js` | Offline support |
 | `web/app.css` | Styles. Theme colors are at the top |
-| `dayline_test.go` | `go test ./...` |
+
+Test with `go test ./...`.
 
 Update dependencies: `go get -u . && go mod tidy && go test ./...`
 
@@ -99,7 +110,7 @@ Back up the database (from the server; stops it for a moment so the copy is clea
     docker compose start
 
 Articles are kept forever. Once nobody follows a feed its articles are deleted, saved ones
-included, unless people have commented on them.
+included, unless people have commented on them. Recordings are in `/data/audio`.
 
 ## Font
 
