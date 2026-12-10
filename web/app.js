@@ -114,7 +114,8 @@ function toast(text, action, run) {
 // ---- state
 
 let feeds = [];
-let view = { kind: "unread", feed: 0, range: "", q: "" }; // range only applies to All
+let groups = []; // [{ id, name }], the ones with articles in them
+let view = { kind: "unread", feed: 0, range: "", group: "", q: "" }; // range and group only apply to All
 let items = [];
 let selected = -1;
 let more = false;
@@ -125,7 +126,7 @@ let listScroll = 0;
 let cameFromList = false; // whether browser Back returns to our list
 
 async function loadFeeds() {
-  feeds = await api("GET", "/feeds");
+  [feeds, groups] = await Promise.all([api("GET", "/feeds"), api("GET", "/groups")]);
   showCount();
 }
 
@@ -142,7 +143,17 @@ function renderSide() {
   $("#crumb").textContent = view.feed ? feeds.find((f) => f.id === view.feed)?.title ?? "" : { unread: "", saved: "Favorites", all: "" }[view.kind];
   const all = view.kind === "all" && !view.feed;
   $("#ranges").hidden = !all;
-  for (const a of document.querySelectorAll("#ranges a")) mark(a, all && a.hash === viewHash());
+  for (const a of document.querySelectorAll("#ranges a")) {
+    a.href = allHash(a.dataset.range, view.group);
+    mark(a, a.dataset.range === view.range);
+  }
+  $("#groups").hidden = !all || !groups.length;
+  $("#groups").replaceChildren(...groups.map((g) => {
+    const on = g.id === view.group;
+    const a = el("a", { href: allHash(view.range, on ? "" : g.id), textContent: g.name });
+    mark(a, on);
+    return a;
+  }));
 }
 
 // item.saved is what the interface calls a favorite.
@@ -222,7 +233,7 @@ async function loadMore() {
 }
 
 // Searching from Unread looks through everything.
-const listParams = (v = view) => new URLSearchParams({ view: v.q && v.kind === "unread" ? "all" : v.kind, feed: v.feed, range: v.range, since: since(v), q: v.q });
+const listParams = (v = view) => new URLSearchParams({ view: v.q && v.kind === "unread" ? "all" : v.kind, feed: v.feed, range: v.range, group: v.group ?? "", since: since(v), q: v.q });
 
 const DAYS = { today: 0, week: 7, month: 30, year: 365 };
 function since({ range }) {
@@ -246,7 +257,7 @@ const clock = (unix) => new Date(unix * 1000).toLocaleTimeString(undefined, { ho
 
 function renderList() {
   const list = $("#list");
-  $("#do-read-all").hidden = view.kind === "saved" || !!view.q || !items.some((i) => !i.read);
+  $("#do-read-all").hidden = view.kind === "saved" || !!view.q || !!view.group || !items.some((i) => !i.read);
   if (!items.length) return list.replaceChildren(emptyState());
   const nodes = [];
   let day = "";
@@ -304,6 +315,7 @@ function emptyState() {
   if (view.kind === "saved") return box("No favorites yet", "Press Like while reading an article and it stays here.");
   if (view.kind === "unread") return box("You're caught up", "New articles appear here as your feeds publish them.",
     el("a", { className: "primary", href: "#/all", textContent: "See all articles" }));
+  if (view.group) return box("Nothing in this group", view.range ? "Try a longer stretch." : "New articles are sorted into groups after they arrive.");
   if (view.range) return box(view.range === "today" ? "Nothing yet today" : `Nothing this past ${view.range}`, "Try a longer stretch.");
   return box("No articles yet", "They'll appear after the next refresh.");
 }
@@ -415,6 +427,9 @@ function renderArticle() {
   $("#r-feed").textContent = item.feedTitle;
   $("#r-feed").href = "#/feed/" + item.feedId;
   $("#r-time").textContent = new Date(item.published * 1000).toLocaleString(undefined, { month: "long", day: "numeric", hour: "numeric", minute: "2-digit" });
+  const group = groups.find((g) => g.id === item.group);
+  $("#r-group").hidden = !group;
+  if (group) Object.assign($("#r-group"), { textContent: group.name, href: allHash("", group.id) });
   $("#r-ai").hidden = !item.looksAI;
   $("#r-title").replaceChildren(item.url ? el("a", { href: item.url, target: "_blank", rel: "noopener noreferrer", textContent: item.title }) : item.title);
   $("#r-title").focus({ preventScroll: true });
@@ -791,14 +806,15 @@ addEventListener("drop", (e) => {
   else if (link) { openFeeds(); addFeeds(link); }
 });
 
-// ---- routing: #/ #/all #/all/week #/saved #/feed/3 #/item/12
+// ---- routing: #/ #/all #/all/week #/all/any/ai #/saved #/feed/3 #/item/12
 
 function route() {
-  const [, name = "", id] = location.hash.split("/");
-  return { item: name === "item" ? Number(id) : 0, feed: name === "feed" ? Number(id) : 0, range: name === "all" && id in DAYS ? id : "", kind: ["all", "saved"].includes(name) ? name : name === "feed" ? "all" : "unread" };
+  const [, name = "", id, group] = location.hash.split("/");
+  return { item: name === "item" ? Number(id) : 0, feed: name === "feed" ? Number(id) : 0, range: name === "all" && id in DAYS ? id : "", group: name === "all" && group || "", kind: ["all", "saved"].includes(name) ? name : name === "feed" ? "all" : "unread" };
 }
 
-const viewHash = () => view.feed ? "#/feed/" + view.feed : view.kind === "unread" ? "#/" : "#/" + view.kind + (view.range && "/" + view.range);
+const viewHash = () => view.feed ? "#/feed/" + view.feed : view.kind === "unread" ? "#/" : view.kind === "all" ? allHash(view.range, view.group) : "#/" + view.kind;
+const allHash = (range, group) => "#/all" + (range || group ? "/" + (range || "any") : "") + (group ? "/" + group : "");
 
 const go = attempt(async () => {
   const sent = sendPlace();
@@ -810,12 +826,12 @@ const go = attempt(async () => {
     catch (e) { location.replace(viewHash()); throw e; }
   }
   const back = !$("#reader").hidden; // returning from an article
-  const sameView = r.kind === view.kind && r.feed === view.feed && r.range === view.range;
+  const sameView = r.kind === view.kind && r.feed === view.feed && r.range === view.range && r.group === view.group;
   current = null;
   if (updated) return location.reload(); // a new version is ready
   cameFromList = false;
   setSky(now());
-  if (!sameView) { $("#continue").hidden = true; view = { kind: r.kind, feed: r.feed, range: r.range, q: "" }; hideSearch(); }
+  if (!sameView) { $("#continue").hidden = true; view = { kind: r.kind, feed: r.feed, range: r.range, group: r.group, q: "" }; hideSearch(); }
   renderSide();
   const show = () => {
     $("#reader").hidden = true;

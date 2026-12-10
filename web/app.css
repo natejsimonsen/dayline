@@ -60,6 +60,12 @@ svg { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; s
 #ranges a { padding: 11px 12px; color: var(--soft); }
 #ranges a:hover, #ranges [aria-current] { color: var(--ink); }
 #ranges [aria-current] { font-weight: 650; }
+#groups { display: flex; gap: 4px; margin: -10px 0 18px; padding-left: 12px; overflow-x: auto; scrollbar-width: none; font-size: 14px; }
+#groups a { padding: 8px 12px; color: var(--soft); white-space: nowrap; border-radius: 10px; }
+#groups a:hover { color: var(--ink); }
+#groups [aria-current] { color: var(--ink); font-weight: 650; background: color-mix(in srgb, var(--ink) 10%, transparent); }
+#reader .meta #r-group { color: var(--soft); font-weight: 400; }
+#reader .meta #r-group:hover { color: var(--ink); }
 #list-tools, #article-tools { position: absolute; right: 14px; top: calc(14px + env(safe-area-inset-top)); display: flex; align-items: center; }
 #search { display: none; }
 .searching #search { display: block; }
@@ -214,6 +220,7 @@ body.dropping::after { content: "Drop to add feeds"; position: fixed; inset: 12p
   #list-page { padding-inline: 16px; padding-bottom: 110px; }
   #crumb { padding-left: 16px; }
   #ranges { left: 4px; }
+  #groups { margin-inline: -16px; padding-inline: 8px; }
   #side, #top { transition: transform .28s cubic-bezier(.2, .8, .2, 1); }
   .scrolled #side:not(:focus-within:has(:focus-visible)) { transform: translateY(calc(100% + 30px + env(safe-area-inset-bottom))); }
   .scrolled #top:not(.searching) { transform: translateY(-110px); }

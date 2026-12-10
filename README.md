@@ -63,6 +63,7 @@ There is no frontend build step: edit `web/` and restart.
 | `feeds.go` | Fetching, parsing, finding feeds, OPML |
 | `telemetry.go` | Metrics (`/metrics`), traces and logs |
 | `nightly.go` | Labels articles that read like AI, overnight |
+| `groups.go` | The subjects articles are sorted into. Edit the list to change them |
 | `ai.go` | The About panel: who wrote it, and was it AI |
 | `api.go` | HTTP routes |
 | `public.go` | The view-only copy for people outside your tailnet |

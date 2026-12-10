@@ -362,3 +362,29 @@ func TestProgress(t *testing.T) {
 		t.Error("a finished article should not be listed")
 	}
 }
+
+func TestGroups(t *testing.T) {
+	store, feeds := setup(t)
+	answer := "design"
+	ollama := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{"message": map[string]string{"content": `{"group": "` + answer + `"}`}})
+	}))
+	t.Cleanup(ollama.Close)
+	id, _, _ := store.AddFeed(t.Context(), "https://example.com/f", "F", "")
+	store.SaveItems(t.Context(), id, []Item{{GUID: "a", Published: 2}, {GUID: "b", Published: 1}}, time.Time{})
+	n := &Nightly{store: store, feeds: feeds, ai: NewAI(store, feeds, ollama.URL, "m")}
+	n.SortIntoGroups(t.Context(), 1) // only the newest
+	answer = "made-up"
+	n.SortIntoGroups(t.Context(), 0)
+	items, err := store.Items(t.Context(), ItemQuery{Group: "design", Limit: 9})
+	if err != nil || len(items) != 1 || items[0].Group != "design" {
+		t.Fatalf("%+v %v", items, err)
+	}
+	if left, _ := store.Ungrouped(t.Context()); len(left) != 1 {
+		t.Fatal("a made-up group was accepted", left)
+	}
+	store.SetGroup(t.Context(), 1, "retired") // no longer in the list
+	if left, _ := store.Ungrouped(t.Context()); len(left) != 2 {
+		t.Fatal("an article in a removed group should be sorted again", left)
+	}
+}
