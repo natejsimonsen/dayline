@@ -120,6 +120,8 @@ let items = [];
 let selected = -1;
 let more = false;
 let newestId = 0;
+let me = null;            // { id, owner, people, address }, once signed in
+let threads = [];         // conversations, newest first
 let loading = 0;          // increases with each load; stale responses are dropped
 let current = null;       // the open article
 let listScroll = 0;
@@ -140,7 +142,7 @@ function renderSide() {
   const mark = (a, on) => on ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current");
   for (const a of document.querySelectorAll("#side [data-view]")) mark(a, !view.feed && a.dataset.view === view.kind);
   // Home needs no label; the others say where you are.
-  $("#crumb").textContent = view.feed ? feeds.find((f) => f.id === view.feed)?.title ?? "" : { unread: "", saved: "Favorites", all: "" }[view.kind];
+  $("#crumb").textContent = view.feed ? feeds.find((f) => f.id === view.feed)?.title ?? "" : { unread: "", saved: "Favorites", read: "Read", all: "" }[view.kind];
   const all = view.kind === "all" && !view.feed;
   $("#ranges").hidden = !all;
   for (const a of document.querySelectorAll("#ranges a")) {
@@ -269,7 +271,7 @@ function renderList() {
     nodes.push(node);
   };
   items.forEach((item, i) => {
-    const name = dayName(item.published);
+    const name = dayName(view.kind === "read" ? item.readAt : item.published);
     if (name !== day) strip(el("h2", { className: "day", textContent: day = name }), item.published);
     const row = el("a", { className: "row", href: "#/item/" + item.id },
       el("span", { className: "title" }),
@@ -290,7 +292,8 @@ function updateRow(id) {
   row.classList.toggle("read", item.read);
   row.querySelector(".title").textContent = item.title;
   const percent = percentOf(item);
-  row.querySelector(".source").textContent = (percent ? percent + "% read, " : "") + item.feedTitle;
+  const notes = [percent && percent + "% read", item.comments && count(item.comments, "comment"), item.feedTitle];
+  row.querySelector(".source").textContent = notes.filter(Boolean).join(", ");
   if (item.saved) row.querySelector(".source").append(icon("heart"));
   row.querySelector(".title").append(...aiLabel(item));
 }
@@ -307,11 +310,12 @@ function select(i, scroll = true) {
 
 function emptyState() {
   const box = (title, text, ...rest) => el("div", { className: "empty" }, el("h2", { textContent: title }), el("p", { textContent: text }), ...rest);
-  if (!feeds.length) {
+  if (!feeds.length && view.kind !== "read") {
     return box("Follow the sites you like", "Paste links or upload a file of feeds. New articles gather here, newest first.",
       el("button", { className: "primary", textContent: "Add feeds", onclick: openFeeds }));
   }
   if (view.q) return box("No matches", `Nothing in your articles mentions “${view.q}”.`);
+  if (view.kind === "read") return box("Nothing read yet", "Articles you open are kept here, so you can find them again.");
   if (view.kind === "saved") return box("No favorites yet", "Press Like while reading an article and it stays here.");
   if (view.kind === "unread") return box("You're caught up", "New articles appear here as your feeds publish them.",
     el("a", { className: "primary", href: "#/all", textContent: "See all articles" }));
@@ -329,7 +333,7 @@ async function saveForOffline() {
   if (saving || offline || !navigator.serviceWorker?.controller) return;
   saving = true;
   try {
-    const lists = ["unread", "saved", "all", "reading"].map((kind) => listParams({ kind, feed: 0, range: "", q: "" }));
+    const lists = ["unread", "saved", "all", "read", "reading"].map((kind) => listParams({ kind, feed: 0, range: "", q: "" }));
     for (const path of ["/api/feeds", ...lists.map((l) => "/api/items?" + l)]) await fetch(path);
     for (const item of [...resumes.slice(0, 3), ...items.slice(0, 40)]) {
       const path = "/api/items/" + item.id;
@@ -466,6 +470,7 @@ function renderArticle() {
     $("#r-body").append(el("p", {}, el("a", { href: item.url, target: "_blank", rel: "noopener noreferrer", textContent: "Read the rest on " + new URL(item.url).host })));
   }
   showTools();
+  showConversation();
   findPlace();
   showPercent();
 }
@@ -492,11 +497,11 @@ async function copyLink(item) {
   setTimeout(() => use.setAttribute("href", "#i-link"), 1500);
 }
 
-async function copyText(text) {
+async function copyText(text, within = document.body) {
   try { await navigator.clipboard.writeText(text); return true; } catch {}
   // Browsers only offer the clipboard over HTTPS; this older way covers http://192.168...
   const box = el("textarea", { value: text, className: "offscreen", readOnly: true });
-  document.body.append(box);
+  within.append(box); // inside the open dialog, if any: the rest of the page can't be selected
   box.select();
   const copied = document.execCommand("copy");
   box.remove();
@@ -641,7 +646,7 @@ const fullText = attempt(async ({ quiet = false } = {}) => {
 
 function openAbout() {
   const item = current;
-  if (!item || $("#about").open || publicView) return;
+  if (!item || $("#about").open || !me?.owner) return;
   // Company blogs credit a person per post; show both.
   const author = item.author && !item.author.includes("@") ? item.author : "";
   $("#about-name").textContent = author || item.feedTitle;
@@ -777,7 +782,8 @@ $("#file").onchange = (e) => { addFile(e.target.files[0]); e.target.value = ""; 
 $("#open-feeds").onclick = openFeeds;
 
 for (const dialog of document.querySelectorAll("dialog")) {
-  dialog.querySelector("[data-close]").onclick = () => dialog.close();
+  const close = dialog.querySelector("[data-close]");
+  if (close) close.onclick = () => dialog.close();
   let pressed = null;
   dialog.onpointerdown = (e) => {
     const box = dialog.getBoundingClientRect();
@@ -810,15 +816,17 @@ addEventListener("drop", (e) => {
 
 function route() {
   const [, name = "", id, group] = location.hash.split("/");
-  return { item: name === "item" ? Number(id) : 0, feed: name === "feed" ? Number(id) : 0, range: name === "all" && id in DAYS ? id : "", group: name === "all" && group || "", kind: ["all", "saved"].includes(name) ? name : name === "feed" ? "all" : "unread" };
+  return { item: name === "item" ? Number(id) : 0, feed: name === "feed" ? Number(id) : 0, range: name === "all" && id in DAYS ? id : "", group: name === "all" && group || "", kind: ["all", "saved", "read"].includes(name) ? name : name === "feed" ? "all" : "unread" };
 }
 
 const viewHash = () => view.feed ? "#/feed/" + view.feed : view.kind === "unread" ? "#/" : view.kind === "all" ? allHash(view.range, view.group) : "#/" + view.kind;
 const allHash = (range, group) => "#/all" + (range || group ? "/" + (range || "any") : "") + (group ? "/" + group : "");
 
 const go = attempt(async () => {
+  if (location.hash.startsWith("#/join/")) return openJoin(location.hash.split("/")[2]);
   const sent = sendPlace();
   const left = current?.id;
+  conversationFor = 0;
   const r = route();
   if (r.item) {
     if (!$("#list-page").hidden && items.length) cameFromList = true;
@@ -857,7 +865,7 @@ const go = attempt(async () => {
 
 let refreshing = false;
 const refresh = attempt(async () => {
-  if (refreshing || publicView) return;
+  if (refreshing || !me?.owner) return;
   refreshing = true;
   toast("Checking your feeds");
   try {
@@ -976,6 +984,8 @@ addEventListener("keydown", (e) => {
     1: () => location.hash = "#/",
     2: () => location.hash = "#/saved",
     3: () => location.hash = "#/all",
+    4: () => location.hash = "#/read",
+    p: openTalk,
   };
   if (e.key === "Enter" && e.target === document.body) keys.Enter = open;
   if (!keys[e.key]) return;
@@ -996,7 +1006,7 @@ document.addEventListener("visibilitychange", attempt(async () => {
   if (!current && scrollY < 200) await loadList();
 }));
 setSky(now());
-attempt(loadFeeds)().then(go).then(openShared);
+attempt(loadFeeds)().then(attempt(loadMe)).then(go).then(openShared);
 addEventListener("online", () => sendWaiting().catch(() => {}));
 sendWaiting().catch(() => {});
 
@@ -1008,6 +1018,252 @@ function openShared() {
   history.replaceState(null, "", "/" + location.hash);
   openFeeds();
   $("#links").value = text.match(/https?:\/\/\S+/)?.[0] ?? text;
+}
+
+// ---- friends: who's here, chat, and comments on articles
+
+const count = (n, thing) => `${n} ${thing}${n === 1 ? "" : "s"}`;
+const together = () => me && me.people.length > 1; // there's nobody to talk to until you invite someone
+
+async function loadMe() {
+  if (publicView) return;
+  me = await api("GET", "/me");
+  document.documentElement.classList.toggle("friend", !me.owner);
+  await loadThreads();
+}
+
+async function loadThreads() {
+  if (!together()) return;
+  const before = new Map(threads.map((t) => [t.id, t.last]));
+  threads = await api("GET", "/threads");
+  $("#talk-dot").hidden = !threads.some((t) => t.unread);
+  renderThreads();
+  // Bring whatever conversation is on screen up to date.
+  for (const t of threads) {
+    if (before.get(t.id) === t.last) continue;
+    if (t.id === 0 && chatOpen()) await loadMessages($("#chat"), 0);
+    if (t.id === current?.id) await loadMessages($("#conversation .messages"), t.id);
+  }
+}
+
+setInterval(() => { if (!document.hidden && !offline) loadThreads().catch(() => {}); }, 15000);
+
+async function loadMessages(box, thread) {
+  const comments = await api("GET", "/threads/" + thread);
+  const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+  let last = null;
+  box.replaceChildren(...comments.map((c) => {
+    const head = el("p", { className: "who" }, el("b", { textContent: c.name }), " ", el("time", { textContent: when(c.at) }));
+    if (c.userId === me.id || me.owner) {
+      head.append(el("button", { textContent: "Delete", onclick: attempt(async (e) => {
+        if (e.target.textContent === "Delete") { e.target.textContent = "Really delete?"; return; }
+        await api("DELETE", "/comments/" + c.id);
+        await loadMessages(box, thread);
+        await loadThreads();
+      }) }));
+    }
+    // One heading for a run of messages from the same person.
+    const same = last && last.userId === c.userId && c.at - last.at < 300;
+    last = c;
+    return el("div", { className: "message" + (same ? " same" : "") }, head, el("p", { className: "text", textContent: c.text }));
+  }));
+  if (atEnd || box.id === "chat") box.scrollTop = box.scrollHeight;
+  const t = threads.find((x) => x.id === thread);
+  if (t) t.unread = 0; // the server marks them seen too
+  $("#talk-dot").hidden = !threads.some((x) => x.unread);
+  return comments.length;
+}
+
+function when(unix) {
+  const ago = now() - unix;
+  if (ago < 60) return "now";
+  if (ago < 3600) return Math.floor(ago / 60) + "m";
+  return dayName(unix) === "Today" ? clock(unix) : `${dayName(unix)}, ${clock(unix)}`;
+}
+
+// Sends what's typed in a form. Enter sends in the chat; comments need the button or Ctrl+Enter.
+function sayForm(form, box, thread, enterSends) {
+  const field = form.querySelector("textarea");
+  form.onsubmit = attempt(async (e) => {
+    e.preventDefault();
+    const text = field.value.trim();
+    if (!text) return field.focus();
+    const id = thread();
+    await api("POST", "/threads/" + id, { text });
+    field.value = "";
+    field.style.height = "";
+    const n = await loadMessages(box, id);
+    const item = items.find((i) => i.id === id);
+    if (item) { item.comments = n; updateRow(id); }
+    await loadThreads();
+  });
+  field.onkeydown = (e) => {
+    if (e.key === "Enter" && !e.isComposing && (e.metaKey || e.ctrlKey || (enterSends && !e.shiftKey))) {
+      e.preventDefault();
+      form.requestSubmit();
+    }
+  };
+  field.oninput = () => { field.style.height = "auto"; field.style.height = Math.min(field.scrollHeight, 180) + "px"; };
+}
+sayForm($("#chat-say"), $("#chat"), () => 0, matchMedia("(hover: hover)").matches);
+sayForm($("#conversation form"), $("#conversation .messages"), () => current.id, false);
+
+let conversationFor = 0;
+function showConversation() {
+  $("#conversation").hidden = !together();
+  if (!together() || conversationFor === current.id) return; // drawn again, but still the same article
+  conversationFor = current.id;
+  $("#conversation .messages").replaceChildren();
+  $("#conversation textarea").value = "";
+  attempt(loadMessages)($("#conversation .messages"), current.id);
+}
+
+// ---- friends: the panel
+
+let talkTab = "chat";
+const chatOpen = () => $("#talk").open && talkTab === "chat" && together();
+
+function openTalk() {
+  if (!me || $("#talk").open) return;
+  $("#invite-link").hidden = true;
+  $("#talk").showModal();
+  showTab(together() ? talkTab : "people");
+  attempt(async () => { await loadMe(); showTab(together() ? talkTab : "people"); })();
+}
+
+function showTab(tab) {
+  talkTab = tab;
+  $("#talk-tabs").hidden = !together();
+  for (const b of document.querySelectorAll("#talk-tabs button")) b.setAttribute("aria-pressed", b.dataset.tab === tab);
+  for (const p of document.querySelectorAll("#talk [data-pane]")) p.hidden = p.dataset.pane !== tab;
+  if (chatOpen()) attempt(loadMessages)($("#chat"), 0);
+  if (tab === "articles") renderThreads();
+  if (tab === "people") renderPeople();
+}
+
+function renderThreads() {
+  const list = threads.filter((t) => t.id);
+  $("#threads").replaceChildren(...list.map((t) => el("li", {},
+    el("a", { href: "#/item/" + t.id, className: t.unread ? "new" : "", onclick: () => $("#talk").close() },
+      el("b", { textContent: t.title }), el("span", { textContent: `${t.name}: ${t.text}` }), el("time", { textContent: when(t.at) })))));
+  if (!list.length) $("#threads").append(el("li", { className: "hint", textContent: "Comments on articles show up here. Open one and scroll to the end to start." }));
+}
+
+function renderPeople() {
+  $("#invite").hidden = !me.owner;
+  $("#people").replaceChildren(...me.people.map((p) => {
+    const mine = p.id === me.id;
+    const li = el("li");
+    const line = el("div", { className: "feed-line" }, el("b", { textContent: mine ? p.name + " (you)" : p.name }));
+    if (p.id !== 1 && me.owner) line.append(el("span", { textContent: p.seen ? "here " + when(p.seen) : "hasn't joined yet" }));
+    if (!mine && (me.owner || p.id === 1)) line.append(el("button", { textContent: count(p.feeds, "feed"), onclick: attempt(() => showFeeds(p, li)) }));
+    if (me.owner && !mine) {
+      line.append(el("button", { textContent: "New link", onclick: attempt(async () => showLink((await api("POST", `/people/${p.id}/link`)).token, `Send this to ${p.name}. It signs them in once, and works for a week.`)) }));
+      line.append(el("button", { textContent: "Remove", onclick: attempt(async (e) => {
+        if (e.target.textContent === "Remove") {
+          e.target.textContent = "Really remove?";
+          li.append(el("p", { className: "hint", textContent: "Signs them out and deletes their comments." }));
+          return;
+        }
+        await api("DELETE", "/people/" + p.id);
+        await loadMe();
+        showTab("people");
+      }) }));
+    }
+    if (mine && !me.owner) {
+      line.append(el("button", { textContent: "Use on another device", onclick: attempt(async () => showLink((await api("POST", "/me/link")).token, "Open this on your other device. It works once, for a week. Don't share it: it signs in as you.")) }));
+      line.append(el("button", { textContent: "Sign out", onclick: attempt(async () => { await fetch("/api/leave", { method: "POST" }); await startOver(); }) }));
+    }
+    li.append(line);
+    return li;
+  }));
+}
+
+async function showFeeds(person, li) {
+  const open = li.querySelector("ul");
+  if (open) return open.remove();
+  const theirs = await api("GET", `/people/${person.id}/feeds`);
+  li.append(el("ul", {}, ...theirs.map((f) => {
+    const add = el("button", { textContent: f.following ? "Following" : "Add", disabled: f.following });
+    add.onclick = attempt(async () => {
+      await api("POST", `/people/${person.id}/feeds/${f.id}`);
+      add.textContent = "Following";
+      add.disabled = true;
+      await loadFeeds();
+      if (!current) await loadList();
+    });
+    return el("li", { className: "feed-line" }, el("a", { textContent: f.title }), add);
+  })));
+  if (!theirs.length) li.querySelector("ul").append(el("li", { className: "hint", textContent: "No feeds yet." }));
+}
+
+function showLink(token, hint) {
+  const link = `${me.address || location.origin}/#/join/${token}`;
+  const box = $("#invite-link");
+  box.hidden = false;
+  box.querySelector("p").textContent = hint;
+  const field = box.querySelector("input");
+  field.value = link;
+  const button = box.querySelector("button");
+  const phone = navigator.share && matchMedia("(pointer: coarse)").matches;
+  button.textContent = phone ? "Share" : "Copy";
+  button.onclick = attempt(async () => {
+    if (phone) return navigator.share({ title: "Dayline", url: link }).catch(() => {});
+    field.select();
+    toast(await copyText(link, $("#talk")) ? "Link copied" : "Couldn't copy. Select the link and copy it yourself");
+  });
+  field.onfocus = () => field.select();
+  box.scrollIntoView({ block: "nearest" });
+}
+
+$("#invite").onsubmit = attempt(async (e) => {
+  e.preventDefault();
+  const name = $("#invite-name").value.trim();
+  if (!name) return $("#invite-name").focus();
+  const { token } = await api("POST", "/people", { name });
+  $("#invite-name").value = "";
+  await loadMe();
+  showTab("people");
+  showLink(token, `Send this to ${name}. It signs them in once, and works for a week.`);
+});
+$("#open-talk").onclick = openTalk;
+for (const b of document.querySelectorAll("#talk-tabs button")) b.onclick = () => showTab(b.dataset.tab);
+
+// ---- friends: accepting an invitation
+
+function openJoin(token) {
+  if (!publicView) {
+    location.replace("#/");
+    return toast(me?.owner ? "That link is for a friend. Send it to them" : "You're already signed in");
+  }
+  // Show the articles behind the question.
+  view = { kind: "all", feed: 0, range: "", group: "", q: "" };
+  renderSide();
+  attempt(loadList)();
+  const box = $("#join");
+  const error = box.querySelector(".error");
+  box.querySelector("form").onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      await api("POST", "/join", { token, name: $("#join-name").value });
+      await startOver();
+    } catch (err) {
+      error.textContent = err.message + ".";
+      error.hidden = false;
+    }
+  };
+  box.onclose = () => { if (location.hash.startsWith("#/join/")) location.replace("#/"); };
+  box.showModal();
+  $("#join-name").focus();
+}
+
+// Forgets everything saved for whoever was here before, and reloads.
+async function startOver() {
+  remember.set("waiting", "{}");
+  remember.set("places", "[]");
+  try { await caches.delete("dayline-data"); } catch {}
+  history.replaceState(null, "", "/");
+  location.reload();
 }
 
 // ---- app: install, offline and updates (HTTPS only; browsers don't allow it otherwise)

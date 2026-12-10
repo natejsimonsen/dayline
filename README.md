@@ -36,7 +36,14 @@ To let anyone view your reader, add `TAILSCALE_MODE=funnel` to `.deploy.env`. Th
 address then works from anywhere through Tailscale Funnel: people on your tailnet get the
 full app, and everyone else gets a view-only copy (`public.go`).
 
-**There is no login.** Anyone on your LAN or tailnet can use it, so don't forward
+### Friends
+
+Open Friends (`p`), type a name, and send the link. It works once, within a week, and signs
+that browser in. Friends get their own feeds, favorites and reading place, and everyone
+can chat and comment on articles. This needs `TAILSCALE_MODE=funnel`, `PUBLIC_URL` (the
+address above) and `OWNER_LOGIN` (your Tailscale login) in `.deploy.env`.
+
+**Your own network has no login.** Anyone on your LAN or tailnet can use it, so don't forward
 port 8090 to the internet. To limit it to Tailscale, change that port in
 `compose.yaml` to `127.0.0.1:8090:8090`.
 
@@ -66,6 +73,7 @@ There is no frontend build step: edit `web/` and restart.
 | `groups.go` | The subjects articles are sorted into. Edit the list to change them |
 | `ai.go` | The About panel: who wrote it, and was it AI |
 | `api.go` | HTTP routes |
+| `people.go` | Friends: invitations, sign-in, comments and chat |
 | `public.go` | The view-only copy for people outside your tailnet |
 | `web/app.js` | The interface. The sky colors are at the top |
 | `web/sw.js` | Offline support |
@@ -80,7 +88,8 @@ Back up the database (from the server; stops it for a moment so the copy is clea
     docker cp dayline:/data - > dayline-backup.tar
     docker compose start
 
-Articles are kept forever. Removing a feed deletes its articles, saved ones included.
+Articles are kept forever. Once nobody follows a feed its articles are deleted, saved ones
+included, unless people have commented on them.
 
 ## Font
 

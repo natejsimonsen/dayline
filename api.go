@@ -26,18 +26,37 @@ const pageSize = 60
 // userError is a failure worth showing to the person, as opposed to a bug.
 type userError struct{ error }
 
+// Routes is the full app, for whoever the request's context says is viewing (see as).
 func Routes(store *Store, feeds *Feeds, ai *AI, nightly *Nightly) http.Handler {
 	mux := http.NewServeMux()
 
+	// api is open to the owner and friends. ownerAPI is only for the owner.
 	api := func(pattern string, fn apiFunc) { mux.HandleFunc(pattern, serveJSON(fn)) }
+	ownerOnly := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if viewer(r.Context()) != ownerID {
+				forbidden(w)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+	ownerAPI := func(pattern string, fn apiFunc) { mux.Handle(pattern, ownerOnly(serveJSON(fn))) }
+	peopleRoutes(mux, store, api, ownerAPI)
 
 	api("GET /api/feeds", func(r *http.Request) (any, error) { return store.Feeds(r.Context()) })
 
 	// For dashboards such as Homepage.
-	api("GET /api/stats", func(r *http.Request) (any, error) { return store.Stats(r.Context()) })
+	ownerAPI("GET /api/stats", func(r *http.Request) (any, error) { return store.Stats(r.Context()) })
 
 	// Body: links or OPML, as plain text.
 	api("POST /api/feeds", func(r *http.Request) (any, error) {
+		if err := slowDown(r, "feeds", 10); err != nil {
+			return nil, err
+		}
+		if viewer(r.Context()) != ownerID {
+			r.Body = http.MaxBytesReader(nil, r.Body, 512<<10)
+		}
 		text, err := io.ReadAll(r.Body)
 		if err != nil {
 			return nil, userError{errors.New("that file is too large")}
@@ -64,9 +83,16 @@ func Routes(store *Store, feeds *Feeds, ai *AI, nightly *Nightly) http.Handler {
 
 	api("GET /api/items", func(r *http.Request) (any, error) { return listItems(store, r, r.URL.Query().Get("view")) })
 
-	api("GET /api/items/{id}", func(r *http.Request) (any, error) { return store.Item(r.Context(), pathID(r)) })
+	api("GET /api/items/{id}", func(r *http.Request) (any, error) {
+		it, err := store.Item(r.Context(), pathID(r))
+		it.LooksAI = it.LooksAI && viewer(r.Context()) == ownerID
+		return it, err
+	})
 
 	api("POST /api/items/{id}/full", func(r *http.Request) (any, error) {
+		if err := slowDown(r, "full", 30); err != nil {
+			return nil, err
+		}
 		it, err := store.Item(r.Context(), pathID(r))
 		if err != nil {
 			return nil, err
@@ -78,7 +104,7 @@ func Routes(store *Store, feeds *Feeds, ai *AI, nightly *Nightly) http.Handler {
 		return map[string]string{"full": html}, nil
 	})
 
-	api("POST /api/items/{id}/writer", func(r *http.Request) (any, error) {
+	ownerAPI("POST /api/items/{id}/writer", func(r *http.Request) (any, error) {
 		it, err := store.Item(r.Context(), pathID(r))
 		if err != nil {
 			return nil, err
@@ -90,7 +116,7 @@ func Routes(store *Store, feeds *Feeds, ai *AI, nightly *Nightly) http.Handler {
 		return w, nil
 	})
 
-	api("POST /api/items/{id}/ai-check", func(r *http.Request) (any, error) {
+	ownerAPI("POST /api/items/{id}/ai-check", func(r *http.Request) (any, error) {
 		it, err := store.Item(r.Context(), pathID(r))
 		if err != nil {
 			return nil, err
@@ -137,7 +163,7 @@ func Routes(store *Store, feeds *Feeds, ai *AI, nightly *Nightly) http.Handler {
 		return map[string]any{"ids": ids}, err
 	})
 
-	api("POST /api/refresh", func(r *http.Request) (any, error) {
+	ownerAPI("POST /api/refresh", func(r *http.Request) (any, error) {
 		return map[string]int{"added": feeds.RefreshAll(r.Context())}, nil
 	})
 
@@ -157,7 +183,7 @@ func Routes(store *Store, feeds *Feeds, ai *AI, nightly *Nightly) http.Handler {
 	api("GET /api/groups", func(r *http.Request) (any, error) { return listGroups(store, r) })
 
 	// Sorts articles into groups now: curl -X POST localhost:8090/api/groups?limit=50
-	api("POST /api/groups", func(r *http.Request) (any, error) {
+	ownerAPI("POST /api/groups", func(r *http.Request) (any, error) {
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 4*time.Hour)
 		go func() {
@@ -168,7 +194,7 @@ func Routes(store *Store, feeds *Feeds, ai *AI, nightly *Nightly) http.Handler {
 	})
 
 	// Starts the nightly check now: curl -X POST localhost:8090/api/nightly?limit=5
-	api("POST /api/nightly", func(r *http.Request) (any, error) {
+	ownerAPI("POST /api/nightly", func(r *http.Request) (any, error) {
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 4*time.Hour)
 		go func() {
@@ -179,12 +205,18 @@ func Routes(store *Store, feeds *Feeds, ai *AI, nightly *Nightly) http.Handler {
 	})
 
 	api("POST /api/browser-error", browserError)
-	mux.Handle("GET /metrics", metricsHandler(store))
+	mux.Handle("GET /metrics", ownerOnly(metricsHandler(store)))
 	serveWeb(mux)
 
-	// There is no login, so refuse writes that other websites try to make
-	// through your browser.
-	return observe("owner", secure(http.NewCrossOriginProtection().Handler(mux)))
+	// Refuse writes that other websites try to make through someone's browser.
+	app := http.NewCrossOriginProtection().Handler(mux)
+	return observe(secure(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if viewer(r.Context()) < ownerID { // nobody said who this is
+			forbidden(w)
+			return
+		}
+		app.ServeHTTP(w, r)
+	})))
 }
 
 type apiFunc func(r *http.Request) (any, error)
@@ -243,7 +275,12 @@ func listItems(store *Store, r *http.Request, view string) (itemPage, error) {
 		View: view, FeedID: num("feed"), Search: q.Get("q"), Since: num("since"), Group: q.Get("group"),
 		BeforeTime: num("beforeTime"), BeforeID: num("beforeId"), Limit: pageSize,
 	})
-	return itemPage{items, newest, len(items) == pageSize}, err
+	for i := range items {
+		// The AI label is a guess about someone's writing, so only the owner sees it.
+		items[i].LooksAI = items[i].LooksAI && viewer(r.Context()) == ownerID
+	}
+	more := len(items) == pageSize && view != "read" && view != "reading" // these aren't in date order, so there's no next page
+	return itemPage{items, newest, more}, err
 }
 
 // serveWeb adds the interface: everything in web/.
@@ -301,6 +338,12 @@ func secure(next http.Handler) http.Handler {
 		h.Set("X-Content-Type-Options", "nosniff")
 		next.ServeHTTP(w, r)
 	})
+}
+
+func forbidden(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusForbidden)
+	io.WriteString(w, `{"error":"You can't do that here"}`)
 }
 
 func pathID(r *http.Request) int64 {

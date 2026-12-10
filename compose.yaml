@@ -17,6 +17,9 @@ services:
       REFRESH_EVERY: 30m
       TZ: America/Los_Angeles
       NIGHTLY_AT: "02:00" # check new articles for AI writing, until 06:00 at the latest
+      OWNER_NAME: ${OWNER_NAME:-}
+      OWNER_LOGIN: ${OWNER_LOGIN:-} # your Tailscale login; only it gets full control
+      PUBLIC_URL: ${PUBLIC_URL:-} # where invitations point
       FRONT_DOOR_ADDR: ":8092"
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-} # from .deploy.env; empty sends no traces
       OLLAMA_URL: ${OLLAMA_URL:-} # from .deploy.env; empty turns AI off

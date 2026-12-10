@@ -3,6 +3,7 @@
 //	main.go   startup and configuration
 //	store.go  SQLite: every query lives here
 //	feeds.go  fetching, parsing and discovering feeds
+//	people.go friends: invitations, sign-in, comments and chat
 //	public.go the view-only copy for people outside your tailnet
 //	telemetry.go metrics, traces and logs
 //	nightly.go checks new articles for AI writing while you sleep
@@ -75,7 +76,7 @@ func main() {
 	go func() {
 		for {
 			feeds.RefreshAll(ctx)
-			go nightly.SortIntoGroups(ctx, 20) // new arrivals; the rest wait for night
+			go nightly.SortIntoGroups(as(ctx, ownerID), 20) // new arrivals; the rest wait for night
 			select {
 			case <-ctx.Done():
 				return
@@ -85,15 +86,20 @@ func main() {
 	}()
 
 	if at := os.Getenv("NIGHTLY_AT"); at != "" && ai.url != "" {
-		if err := nightly.Run(ctx, at, 4*time.Hour); err != nil {
+		if err := nightly.Run(as(ctx, ownerID), at, 4*time.Hour); err != nil {
 			log.Fatal(err)
 		}
 	}
 
-	full := Routes(store, feeds, ai, nightly)
-	srv := &http.Server{Addr: addr, Handler: full, ReadHeaderTimeout: 10 * time.Second}
+	if name := os.Getenv("OWNER_NAME"); name != "" {
+		if err := store.Rename(ctx, ownerID, name); err != nil {
+			log.Fatal(err)
+		}
+	}
+	app := Routes(store, feeds, ai, nightly)
+	srv := &http.Server{Addr: addr, Handler: AsOwner(app), ReadHeaderTimeout: 10 * time.Second}
 	if door := os.Getenv("FRONT_DOOR_ADDR"); door != "" { // see public.go
-		front := &http.Server{Addr: door, Handler: FrontDoor(full, PublicRoutes(store)), ReadHeaderTimeout: 10 * time.Second}
+		front := &http.Server{Addr: door, Handler: FrontDoor(store, app, PublicRoutes(store), os.Getenv("OWNER_LOGIN")), ReadHeaderTimeout: 10 * time.Second}
 		defer front.Close()
 		go func() {
 			if err := front.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {

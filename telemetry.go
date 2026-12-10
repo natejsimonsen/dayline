@@ -42,7 +42,7 @@ var (
 	// any service work for this one.
 	httpSeconds = promauto.NewHistogramVec(prometheus.HistogramOpts{
 		Name:    "http_server_request_duration_seconds",
-		Help:    "Time to answer a request. audience is owner or public.",
+		Help:    "Time to answer a request. audience is owner, friend or public.",
 		Buckets: []float64{.005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10, 30, 60},
 	}, []string{"service_name", "http_request_method", "http_route", "http_response_status_code", "audience"})
 
@@ -141,7 +141,7 @@ func (l library) Describe(ch chan<- *prometheus.Desc) {
 }
 
 func (l library) Collect(ch chan<- prometheus.Metric) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(as(context.Background(), ownerID), 5*time.Second)
 	defer cancel()
 	gauge := func(d *prometheus.Desc, v float64, labels ...string) {
 		ch <- prometheus.MustNewConstMetric(d, prometheus.GaugeValue, v, labels...)
@@ -190,8 +190,15 @@ func metricsHandler(store *Store) http.Handler {
 }
 
 // observe records a metric, a trace and a log line for each request.
-func observe(audience string, next http.Handler) http.Handler {
+func observe(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		audience := "public"
+		switch who := viewer(r.Context()); {
+		case who == ownerID:
+			audience = "owner"
+		case who > ownerID:
+			audience = "friend"
+		}
 		if r.URL.Path == "/healthz" || r.URL.Path == "/metrics" {
 			next.ServeHTTP(w, r)
 			return
@@ -224,6 +231,9 @@ func observe(audience string, next http.Handler) http.Handler {
 			o.Observe(took.Seconds())
 		}
 		if !isAPI {
+			return
+		}
+		if route == "/api/threads" && rec.status == http.StatusOK { // asked every few seconds; not worth a line
 			return
 		}
 		span.SetName(method + " " + route)

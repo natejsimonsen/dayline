@@ -22,6 +22,7 @@
       <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13.500a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.700M14 10.500a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></symbol>
       <symbol id="i-check" viewBox="0 0 24 24"><path d="m4 12.5 5.5 5.500L20 7"/></symbol>
       <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+      <symbol id="i-people" viewBox="0 0 24 24"><circle cx="9" cy="8" r="4"/><path d="M2 20.5c0-3.9 3.1-6.5 7-6.5s7 2.6 7 6.5M16 4.3a4 4 0 0 1 0 7.4M18.5 14.6c2.200.8 3.5 2.9 3.5 5.9"/></symbol>
       <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20.5 20.5-4.5-4.5"/></symbol>
       <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
       <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.5 14A8.7 8.7 0 1 1 10 3.5 7 7 0 0 0 20.5 14Z"/></symbol>
@@ -33,7 +34,9 @@
   <nav id="side" aria-label="Dayline">
     <a class="icon" id="home" href="#/" data-view="unread" aria-label="Home" title="Home (1)"><svg><use href="#i-home"/></svg></a>
     <a class="icon" href="#/saved" data-view="saved" aria-label="Favorites" title="Favorites (2)"><svg><use href="#i-heart"/></svg></a>
+    <a class="icon" href="#/read" data-view="read" aria-label="Read" title="Read by you (4)"><svg><use href="#i-check"/></svg></a>
     <a class="icon" href="#/all" data-view="all" aria-label="All articles" title="All articles (3)"><svg><use href="#i-all"/></svg></a>
+    <button class="icon" id="open-talk" aria-label="Friends" title="Friends (p)"><svg><use href="#i-people"/></svg><i id="talk-dot" hidden></i></button>
     <button class="icon" id="open-feeds" aria-label="Feeds" title="Feeds (a)"><svg><use href="#i-plus"/></svg></button>
     <button class="icon" id="do-theme"><svg><use href="#i-moon"/></svg></button>
   </nav>
@@ -75,6 +78,11 @@
         <h1 id="r-title" tabindex="-1"></h1>
         <div id="r-media"></div>
         <div id="r-body"></div>
+        <section id="conversation" aria-label="Conversation" hidden>
+          <h2>Conversation</h2>
+          <div class="messages" aria-live="polite"></div>
+          <form class="say"><textarea rows="1" placeholder="Say something about this" aria-label="Comment"></textarea><button class="primary">Post</button></form>
+        </section>
       </article>
     </div>
   </div>
@@ -94,6 +102,41 @@
     <ul id="feed-list"></ul>
     <p class="hint"><button id="install" hidden>Install Dayline as an app</button></p>
     <p class="hint" id="export"><a href="/feeds.opml" download>Download all feeds as OPML</a></p>
+  </dialog>
+
+  <dialog id="talk" aria-labelledby="talk-title">
+    <div class="dialog-head"><h2 id="talk-title">Friends</h2><button data-close>Close</button></div>
+    <nav id="talk-tabs" aria-label="Friends">
+      <button data-tab="chat">Chat</button>
+      <button data-tab="articles">Articles</button>
+      <button data-tab="people">People</button>
+    </nav>
+    <div data-pane="chat">
+      <div class="messages" id="chat" aria-live="polite"></div>
+      <form class="say" id="chat-say"><textarea rows="1" placeholder="Message everyone" aria-label="Message"></textarea><button class="primary">Send</button></form>
+    </div>
+    <div data-pane="articles"><ul id="threads"></ul></div>
+    <div data-pane="people">
+      <form id="invite">
+        <label for="invite-name">Invite a friend</label>
+        <div class="line"><input id="invite-name" placeholder="Their name" autocomplete="off" maxlength="40"><button class="primary">Create link</button></div>
+      </form>
+      <div id="invite-link" hidden>
+        <p class="hint"></p>
+        <div class="line"><input readonly aria-label="Link"><button class="primary" type="button">Copy</button></div>
+      </div>
+      <ul id="people"></ul>
+    </div>
+  </dialog>
+
+  <dialog id="join" aria-labelledby="join-title">
+    <h2 id="join-title">Join Dayline</h2>
+    <form>
+      <label for="join-name">What should people call you?</label>
+      <div class="line"><input id="join-name" autocomplete="given-name" maxlength="40"><button class="primary">Join</button></div>
+      <p class="hint">You'll get your own feeds and favorites. Everyone here can see your comments, your name and, for whoever invited you, the feeds you follow.</p>
+      <p class="error" hidden></p>
+    </form>
   </dialog>
 
   <dialog id="about" aria-labelledby="about-name">
@@ -118,8 +161,9 @@
       <div><dt>Full text</dt><dd><kbd>f</kbd></dd></div>
       <div><dt>About the writer</dt><dd><kbd>i</kbd></dd></div>
       <div><dt>Open original</dt><dd><kbd>v</kbd></dd></div>
-      <div><dt>Unread, favorites, all</dt><dd><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></dd></div>
+      <div><dt>Unread, favorites, all, read</dt><dd><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> <kbd>4</kbd></dd></div>
       <div><dt>Search</dt><dd><kbd>/</kbd></dd></div>
+      <div><dt>Friends</dt><dd><kbd>p</kbd></dd></div>
       <div><dt>Add a feed</dt><dd><kbd>a</kbd></dd></div>
       <div><dt>Refresh</dt><dd><kbd>r</kbd></dd></div>
       <div><dt>Light or dark</dt><dd><kbd>t</kbd></dd></div>

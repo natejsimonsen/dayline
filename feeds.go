@@ -147,7 +147,7 @@ func (f *Feeds) RefreshAll(ctx context.Context) int {
 	defer f.refreshing.Unlock()
 	start := time.Now()
 	ctx, done := step(ctx, "refresh all feeds")
-	feeds, err := f.store.Feeds(ctx)
+	feeds, err := f.store.FollowedFeeds(ctx)
 	defer func() { done(err) }()
 	if err != nil {
 		slog.ErrorContext(ctx, "refresh", "error", err)
@@ -206,7 +206,7 @@ func (f *Feeds) save(ctx context.Context, id int64, p *page, parsed *gofeed.Feed
 			items = append(items, convert(it, now))
 		}
 	}
-	added, err := f.store.SaveItems(ctx, id, items, now.Add(-freshFor))
+	added, err := f.store.SaveItems(ctx, id, items)
 	if err != nil {
 		return 0, err
 	}
@@ -329,6 +329,9 @@ func (f *Feeds) Add(ctx context.Context, text string) ([]AddResult, error) {
 		if err != nil {
 			return nil, err
 		}
+		if err := f.roomFor(ctx, len(outlines)); err != nil {
+			return nil, err
+		}
 		results := make([]AddResult, len(outlines))
 		forEach(indexes(len(outlines)), func(i int) { results[i] = f.addKnown(ctx, outlines[i]) })
 		return results, nil
@@ -337,9 +340,24 @@ func (f *Feeds) Add(ctx context.Context, text string) ([]AddResult, error) {
 	if len(links) == 0 {
 		return nil, errors.New("no links found")
 	}
+	if err := f.roomFor(ctx, len(links)); err != nil {
+		return nil, err
+	}
 	results := make([]AddResult, len(links))
 	forEach(indexes(len(links)), func(i int) { results[i] = f.addLink(ctx, links[i]) })
 	return results, nil
+}
+
+// roomFor stops friends from giving the server an unreasonable number of feeds to fetch.
+func (f *Feeds) roomFor(ctx context.Context, more int) error {
+	if viewer(ctx) == ownerID {
+		return nil
+	}
+	have, err := f.store.Feeds(ctx)
+	if err == nil && len(have)+more > friendFeeds {
+		err = fmt.Errorf("you can follow up to %d feeds", friendFeeds)
+	}
+	return err
 }
 
 // addKnown subscribes to a feed from OPML. It is kept even when it can't be
@@ -516,6 +534,9 @@ func parseOPML(text string) ([]outline, error) {
 func writeOPML(w io.Writer, feeds []Feed) error {
 	doc := opml{Version: "2.0", Title: "Dayline feeds"}
 	for _, f := range feeds {
+		if f.URL == "" { // followed from a friend, whose address for it may be private
+			continue
+		}
 		doc.Outlines = append(doc.Outlines, outline{Text: f.Title, Title: f.Title, Type: "rss", XMLURL: f.URL, HTMLURL: f.SiteURL})
 	}
 	io.WriteString(w, xml.Header)
